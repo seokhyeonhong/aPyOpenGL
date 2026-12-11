@@ -1,8 +1,6 @@
 from __future__ import annotations
-from OpenGL.GL import *
-import glm
 import copy
-
+import glm
 
 from .motion import Skeleton, Pose
 from .core   import MeshGL
@@ -21,73 +19,98 @@ class Mesh:
         # skinning
         self.skeleton     = skeleton
         self.joint_map    = joint_map
-        self.joint_map_idx = None
         self.use_skinning = (skeleton is not None)
-        self.buffer       = [glm.mat4(1.0)] * len(self.mesh_gl.joint_names)
+        self.buffer       = [glm.mat4(1.0) for _ in range(len(self.mesh_gl.joint_names))]
+        self.invalidate_skinning_cache()
 
         if self.skeleton is None and self.joint_map is not None:
             raise ValueError("Joint map requires a skeleton")
-        
+
     def __deepcopy__(self, memo):
-        res = Mesh(self.mesh_gl, copy.deepcopy(self.materials), self.skeleton)
-        res.buffer = copy.deepcopy(self.buffer)
+        res = Mesh(
+            self.mesh_gl,
+            copy.deepcopy(self.materials, memo),
+            self.skeleton,
+            copy.deepcopy(self.joint_map, memo),
+        )
         memo[id(self)] = res
+        res.buffer = copy.deepcopy(self.buffer, memo)
         return res
 
     def set_materials(self, materials):
         self.materials = materials
 
-    def update_mesh(self, pose: Pose):
-        if self.skeleton is None:
-            return
-        
-        self.buffer = [glm.mat4(1.0) for _ in range(len(self.mesh_gl.joint_names))]
-        if self.joint_map is None:
-            self._update_without_joint_map(pose)
-        else:
-            self._update_with_joint_map(pose)
+    def invalidate_skinning_cache(self):
+        self._skinning_cache_key = None
+        self._mapped_pairs = None
+        self._fallback_pairs = None
 
-    
-    def _update_with_joint_map(self, pose: Pose):
-        global_xforms = pose.global_xforms
-        if self.joint_map_idx is None:
-            self.joint_map_idx = [None for _ in range(len(pose.skeleton.joints))]
-            for i in range(len(pose.skeleton.joints)):
-                src_jname = pose.skeleton.joints[i].name
-                tgt_jname = self.joint_map.get(src_jname, None)
+    def _build_skinning_cache(self, pose_skel: Skeleton, cache_key):
+        mesh_joint_names = self.mesh_gl.joint_names
+        if self.joint_map is None:
+            pose_idx_by_name = pose_skel.idx_by_name
+            skel_idx_by_name = None
+            mapped_pairs = []
+            for tgt_idx, jname in enumerate(mesh_joint_names):
+                src_idx = pose_idx_by_name.get(jname)
+                if src_idx is None:
+                    if skel_idx_by_name is None:
+                        skel_idx_by_name = self.skeleton.idx_by_name
+                    src_idx = skel_idx_by_name[jname]
+                mapped_pairs.append((src_idx, tgt_idx))
+            fallback_pairs = []
+        else:
+            pose_joints = pose_skel.joints
+            mesh_name_to_idx = self.mesh_gl.name_to_idx
+            mapped_pairs = []
+            mapped_mask = [False] * len(mesh_joint_names)
+            for src_idx, joint in enumerate(pose_joints):
+                tgt_jname = self.joint_map.get(joint.name)
                 if tgt_jname is None:
                     continue
-                self.joint_map_idx[i] = self.mesh_gl.name_to_idx.get(tgt_jname, None)
+                tgt_idx = mesh_name_to_idx.get(tgt_jname)
+                if tgt_idx is not None:
+                    mapped_pairs.append((src_idx, tgt_idx))
+                    mapped_mask[tgt_idx] = True
 
-        buffer_updated = [False for _ in range(len(self.mesh_gl.joint_names))]
-        for i in range(len(pose.skeleton.joints)):
-            tgt_idx = self.joint_map_idx[i]
-            if tgt_idx is None:
-                continue
+            fallback_pairs = []
+            if not all(mapped_mask):
+                skel_parents = self.skeleton.parent_idx
+                skel_joints = self.skeleton.joints
+                skel_idx_by_name = self.skeleton.idx_by_name
+                for tgt_idx, is_mapped in enumerate(mapped_mask):
+                    if is_mapped:
+                        continue
+                    jname = mesh_joint_names[tgt_idx]
+                    parent_idx = skel_parents[skel_idx_by_name[jname]]
+                    while True:
+                        if parent_idx == -1:
+                            raise ValueError(f"Parent not found for joint {jname}")
+                        p_mesh_idx = mesh_name_to_idx.get(skel_joints[parent_idx].name)
+                        if p_mesh_idx is not None and mapped_mask[p_mesh_idx]:
+                            fallback_pairs.append((tgt_idx, p_mesh_idx))
+                            break
+                        parent_idx = skel_parents[parent_idx]
 
-            # map global xform
-            global_xform = glm.mat4(*global_xforms[i].T.ravel())
-            bind_xform_inv = self.mesh_gl.bind_xform_inv[tgt_idx]
-            self.buffer[tgt_idx] = global_xform * bind_xform_inv
-            buffer_updated[tgt_idx] = True
+        self._mapped_pairs = mapped_pairs
+        self._fallback_pairs = fallback_pairs
+        self._skinning_cache_key = cache_key
 
-        for i, updated in enumerate(buffer_updated):
-            if not updated:
-                jname = self.mesh_gl.joint_names[i]
-                parent_idx = self.skeleton.parent_idx[self.skeleton.idx_by_name[jname]]
-                pjoint_name = self.skeleton.joints[parent_idx].name
-                while not buffer_updated[self.mesh_gl.name_to_idx[pjoint_name]]:
-                    parent_idx = self.skeleton.parent_idx[parent_idx]
-                    pjoint_name = self.skeleton.joints[parent_idx].name
-                    if parent_idx == -1:
-                        raise ValueError(f"Parent not found for joint {jname}")
-                self.buffer[i] = self.buffer[self.mesh_gl.name_to_idx[pjoint_name]]
-                buffer_updated[i] = True
+    def update_mesh(self, pose: Pose, global_xforms=None):
+        if self.skeleton is None:
+            return
 
-    def _update_without_joint_map(self, pose: Pose):
-        global_xforms = pose.global_xforms
-        for i in range(len(self.mesh_gl.joint_names)):
-            jidx = self.skeleton.idx_by_name[self.mesh_gl.joint_names[i]]
-            global_xform = glm.mat4(*global_xforms[jidx].T.ravel())
-            bind_xform_inv = self.mesh_gl.bind_xform_inv[i]
-            self.buffer[i] = global_xform * bind_xform_inv
+        pose_skel = pose._skeleton
+        cache_key = (id(pose_skel), pose_skel.num_joints, id(self.joint_map))
+        if self._skinning_cache_key != cache_key:
+            self._build_skinning_cache(pose_skel, cache_key)
+
+        if global_xforms is None:
+            global_xforms = pose._global_xforms
+
+        buf = self.buffer
+        bind_xform_inv = self.mesh_gl.bind_xform_inv
+        for src_idx, tgt_idx in self._mapped_pairs:
+            buf[tgt_idx] = glm.mat4(*global_xforms[src_idx].T.ravel()) * bind_xform_inv[tgt_idx]
+        for child_idx, anc_idx in self._fallback_pairs:
+            buf[child_idx] = buf[anc_idx]
