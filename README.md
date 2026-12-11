@@ -113,6 +113,10 @@ If interpreting PythonBindings.py fails, you can try changing the variable vcCom
 # Publications
 Published papers developed on top of this framework are as follows:
 
+* [Skinned Motion Retargeting via Artifact-driven Kinematic Prior Refinement](https://seokhyeonhong.github.io/projects/kinematic-refinement/) [Hong et al. SIGGRAPH Asia 2026]
+* [ReCHOIR: Contact-guided Human Object Interaction Retargeting to Diverse Characters](https://cherry-leki.github.io/projects/ReCHOIR/) [Kim et al. SIGGRAPH Asia 2026]
+* [Stylized Text-to-Motion Generation via Hypernetwork-Driven Low-Rank Adaptation](https://junhyukjeon.github.io/projects/style-salad/) [Jeon et al. SIGGRAPH 2026]
+* [Skinned Motion Retargeting with Spatially Adaptive Interaction Guidance](https://suzyn.github.io/space_page/) [Choi et al. SIGGRAPH 2026]
 * [SALAD: Skeleton-aware Latent Diffusion for Text-driven Motion Generation and Editing](https://kwanyun.github.io/AnyMoLe_page/) [Hong et al. CVPR 2025]
 * [AnyMoLe: Any Character Motion In-betweening Leveraging Video Diffusion Models](https://kwanyun.github.io/AnyMoLe_page/) [Yun et al. CVPR 2025]
 * [ASMR: Adaptive Skeleton-Mesh Rigging and Skinning via 2D Generative Prior](https://seokhyeonhong.github.io/projects/asmr/) [Hong et al. Eurographics 2025]
