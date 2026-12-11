@@ -1,5 +1,4 @@
 import os
-import numpy as np
 import glm
 from OpenGL.GL import *
 
@@ -15,6 +14,7 @@ class Shader:
         self.name = os.path.splitext(os.path.basename(vertex_path))[0]
         self.is_view_updated    = False
         self.is_texture_updated = False
+        self._loc_cache         = {}
         
     def build(self):
         self.program = glCreateProgram()
@@ -34,17 +34,23 @@ class Shader:
     def use(self):
         glUseProgram(self.program)
     
+    def _loc(self, name):
+        loc = self._loc_cache.get(name)
+        if loc is None:
+            loc = self._loc_cache[name] = glGetUniformLocation(self.program, name)
+        return loc
+
     """ Set uniform variables in shader """
-    def set_int(self, name, value):   glUniform1i(glGetUniformLocation(self.program, name), value)
-    def set_float(self, name, value): glUniform1f(glGetUniformLocation(self.program, name), value)
-    def set_bool(self, name, value):  glUniform1i(glGetUniformLocation(self.program, name), value)
-    def set_vec2(self, name, value):  glUniform2fv(glGetUniformLocation(self.program, name), 1, glm.value_ptr(value))
-    def set_vec3(self, name, value):  glUniform3fv(glGetUniformLocation(self.program, name), 1, glm.value_ptr(value))
-    def set_vec4(self, name, value):  glUniform4fv(glGetUniformLocation(self.program, name), 1, glm.value_ptr(value))
-    def set_ivec3(self, name, value): glUniform3iv(glGetUniformLocation(self.program, name), 1, glm.value_ptr(value))
-    def set_ivec4(self, name, value): glUniform4iv(glGetUniformLocation(self.program, name), 1, glm.value_ptr(value))
-    def set_mat3(self, name, value):  glUniformMatrix3fv(glGetUniformLocation(self.program, name), 1, GL_FALSE, glm.value_ptr(value))
-    def set_mat4(self, name, value):  glUniformMatrix4fv(glGetUniformLocation(self.program, name), 1, GL_FALSE, glm.value_ptr(value))
+    def set_int(self, name, value):   glUniform1i(self._loc(name), value)
+    def set_float(self, name, value): glUniform1f(self._loc(name), value)
+    def set_bool(self, name, value):  glUniform1i(self._loc(name), value)
+    def set_vec2(self, name, value):  glUniform2fv(self._loc(name), 1, glm.value_ptr(value))
+    def set_vec3(self, name, value):  glUniform3fv(self._loc(name), 1, glm.value_ptr(value))
+    def set_vec4(self, name, value):  glUniform4fv(self._loc(name), 1, glm.value_ptr(value))
+    def set_ivec3(self, name, value): glUniform3iv(self._loc(name), 1, glm.value_ptr(value))
+    def set_ivec4(self, name, value): glUniform4iv(self._loc(name), 1, glm.value_ptr(value))
+    def set_mat3(self, name, value):  glUniformMatrix3fv(self._loc(name), 1, GL_FALSE, glm.value_ptr(value))
+    def set_mat4(self, name, value):  glUniformMatrix4fv(self._loc(name), 1, GL_FALSE, glm.value_ptr(value))
 
     # TODO: Impelement these functions
     # def set_struct(self, name, value, struct_name): glUniform1fv(glGetUniformLocation(self.program, name), f"{struct_name}.Type", value)
@@ -54,16 +60,13 @@ class Shader:
     # def set_multiple_ivec3(self, name, value): glUniform3iv(glGetUniformLocation(self.program, name), len(value), glm.value_ptr(value))
     # def set_multiple_ivec4(self, name, value): glUniform4iv(glGetUniformLocation(self.program, name), len(value), glm.value_ptr(value))
 
-    def set_multiple_int(self, name, values):   glUniform1iv(glGetUniformLocation(self.program, name), len(values), values)
-    def set_multiple_float(self, name, values): glUniform1fv(glGetUniformLocation(self.program, name), len(values), values)
-    def set_multiple_mat4(self, name, values):  glUniformMatrix4fv(glGetUniformLocation(self.program, name), len(values), GL_FALSE, self._glm_values_to_ptr(values))
-
-    def _glm_values_to_ptr(self, values):
-        # transpose because glm is column-major while numpy is row-major
-        if len(values) == 0:
-            return np.array([], dtype=np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        float_array = np.concatenate([np.asarray(value, dtype=np.float32).transpose().flatten() for value in values])
-        return float_array.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+    def set_multiple_int(self, name, values):   glUniform1iv(self._loc(name), len(values), values)
+    def set_multiple_float(self, name, values): glUniform1fv(self._loc(name), len(values), values)
+    def set_multiple_mat4(self, name, values):
+        if not values:
+            return
+        arr = glm.array(values)
+        glUniformMatrix4fv(self._loc(name), len(values), GL_FALSE, arr.ptr)
 
 def _check_shader_compile_error(handle):
     success = glGetShaderiv(handle, GL_COMPILE_STATUS)

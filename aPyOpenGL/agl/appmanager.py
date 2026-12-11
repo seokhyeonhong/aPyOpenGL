@@ -29,7 +29,6 @@ class AppManager:
         while not glfw.window_should_close(app.window):
             # update window size
             width, height = glfw.get_window_size(app.window)
-            glViewport(0, 0, width, height)
 
             # process inputs for ui
             app.process_inputs()
@@ -37,7 +36,6 @@ class AppManager:
             # sky color
             sky_color = Render.sky_color()
             glClearColor(sky_color.x, sky_color.y, sky_color.z, sky_color.a)
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
             # update
             app.update()
@@ -59,7 +57,6 @@ class AppManager:
 
             # render text
             Render.set_render_mode(RenderMode.eTEXT)
-            glViewport(0, 0, width, height)
             app.render_text()
             
             # render xray
@@ -78,6 +75,7 @@ class AppManager:
             glfw.swap_buffers(app.window)
 
         app.terminate_ui()
+        Render.clear()
         glfw.destroy_window(app.window)
         glfw.terminate()
         app.terminate()

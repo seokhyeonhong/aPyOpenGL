@@ -195,12 +195,13 @@ class Render:
     
     @staticmethod
     def skeleton(pose: Pose, render_mode="pbr"):
-        skeleton_xforms = pose.skeleton_xforms
+        skel = pose._skeleton
+        skeleton_xforms = pose._skeleton_xforms
 
-        ro = Render.pyramid(radius=1, height=1, render_mode=render_mode).instance_num(pose.skeleton.num_joints - 1)
+        ro = Render.pyramid(radius=1, height=1, render_mode=render_mode).instance_num(skel.num_joints - 1)
 
         positions, orientations, scales = [], [], []
-        for idx, joint in enumerate(pose.skeleton.joints[1:]):
+        for idx, joint in enumerate(skel.joints[1:]):
             positions.append(glm.vec3(skeleton_xforms[idx, :3, 3].ravel()))
             orientations.append(glm.mat3(*skeleton_xforms[idx, :3, :3].T.ravel()))
 
@@ -245,6 +246,35 @@ class Render:
         return ro
 
     @staticmethod
+    def _upload_transform(option: RenderOptions, shader: core.Shader):
+        if option._use_skinning:
+            shader.set_multiple_mat4("uLbsJoints", option._buffer_xforms)
+        else:
+            shader.set_int("uInstanceNum", option._instance_num)
+            if option._instance_num == 1:
+                T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
+                R = glm.mat4(option._orientation)
+                S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
+                shader.set_mat4("uModel", T * R * S)
+            else:
+                instance_transforms = [
+                    glm.translate(glm.mat4(1.0), glm.vec3(option._position[i]))
+                    * glm.mat4(option._orientation[i])
+                    * glm.scale(glm.mat4(1.0), glm.vec3(option._scale[i]))
+                    for i in range(min(option._instance_num, len(option._position)))
+                ]
+                shader.set_multiple_mat4("uInstanceModel", instance_transforms)
+
+    @staticmethod
+    def _draw_vao(option: RenderOptions):
+        glBindVertexArray(option._vao.id)
+        if option._instance_num == 1:
+            glDrawElements(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None)
+        else:
+            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, option._instance_num)
+        glBindVertexArray(0)
+
+    @staticmethod
     def draw(option: RenderOptions, shader: core.Shader, pbr=True):
         if option is None or shader is None:
             return
@@ -272,34 +302,13 @@ class Render:
             shader.set_int("uLightNum", light_num)
 
             # sky color
-            shader.set_vec3("uSkyColor",          Render.render_info.sky_color)
+            shader.set_vec3("uSkyColor",          Render.render_info.sky_color.xyz)
 
             # update flag
             shader.is_view_updated = True
         
         # update model
-        if option._use_skinning:
-            shader.set_multiple_mat4("uLbsJoints", option._buffer_xforms)
-        else:
-            shader.set_int("uInstanceNum", option._instance_num)
-
-            # one instance
-            if option._instance_num == 1:
-                T = glm.translate(glm.mat4(1.0), option._position)
-                R = glm.mat4(option._orientation)
-                S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
-                transform = T * R * S
-                shader.set_mat4("uModel", transform)
-            
-            # multiple instances
-            else:
-                instance_transforms = []
-                for i in range(min(option._instance_num, len(option._position))):
-                    T = glm.translate(glm.mat4(1.0), glm.vec3(option._position[i]))
-                    R = glm.mat4(option._orientation[i])
-                    S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale[i]))
-                    instance_transforms.append(T * R * S)
-                shader.set_multiple_mat4("uInstanceModel", instance_transforms)
+        Render._upload_transform(option, shader)
 
         # texture indexing
         if shader.is_texture_updated is False:
@@ -309,64 +318,59 @@ class Render:
             shader.is_texture_updated = True
         
         # set irradiance map
+        if Render.irradiance_map is None:
+            Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
         glActiveTexture(GL_TEXTURE0)
-        irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
-        glBindTexture(GL_TEXTURE_CUBE_MAP, irradiance_map.texture_id)
+        glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
         shader.set_float("uIrradianceMapIntensity", option._background_intensity)
 
         # set shadow map
         glActiveTexture(GL_TEXTURE1)
         glBindTexture(GL_TEXTURE_2D, Render.shadowmap_texture_id)
         
-        # remove all textures
-        for i in range(MAX_MATERIAL_TEXTURES):
-            glActiveTexture(GL_TEXTURE2 + i)
-            glBindTexture(GL_TEXTURE_2D, 0)
-        
         # material settings
         num_materials = min(len(option._materials), MAX_MATERIAL_NUM)
-        rgba = [glm.vec4(1) for _ in range(num_materials)]
-        # attribs = [glm.vec3(0)] * MAX_MATERIAL_NUM
-        texture_id = [glm.ivec3(-1) for _ in range(num_materials)]
-        pbr_texture_id = [glm.ivec3(-1) for _ in range(num_materials)]
+        texture_count = 0
 
-        def gl_set_texture(texture_id, count):
-            if texture_id == 0 or count[0] >= MAX_MATERIAL_TEXTURES:
+        def gl_set_texture(tex_id):
+            nonlocal texture_count
+            if tex_id == 0 or texture_count >= MAX_MATERIAL_TEXTURES:
                 return -1
-            
-            idx_on_shader = count[0]
-            glActiveTexture(GL_TEXTURE2 + count[0])
-            glBindTexture(GL_TEXTURE_2D, texture_id)
-            count[0] += 1
+
+            idx_on_shader = texture_count
+            glActiveTexture(GL_TEXTURE2 + idx_on_shader)
+            glBindTexture(GL_TEXTURE_2D, tex_id)
+            texture_count += 1
             return idx_on_shader
-        
-        texture_count = [0] # use list to pass by reference
+
         for i in range(num_materials):
             material = option._materials[i]
-            rgba[i] = glm.vec4(material.albedo, material.alpha)
-            
-            texture_id[i].x = gl_set_texture(material.albedo_map.texture_id, texture_count)
-            texture_id[i].y = gl_set_texture(material.normal_map.texture_id, texture_count)
-            texture_id[i].z = gl_set_texture(material.disp_map.texture_id, texture_count)
-
+            tex_id = glm.ivec3(
+                gl_set_texture(material.albedo_map.texture_id),
+                gl_set_texture(material.normal_map.texture_id),
+                gl_set_texture(material.disp_map.texture_id),
+            )
             if pbr:
-                pbr_texture_id[i].x = gl_set_texture(material.metallic_map.texture_id, texture_count)
-                pbr_texture_id[i].y = gl_set_texture(material.roughness_map.texture_id, texture_count)
-                pbr_texture_id[i].z = gl_set_texture(material.ao_map.texture_id, texture_count)
-        
-        for i in range(num_materials):
-            shader.set_vec4 (f"uMaterial[{i}].albedo",       rgba[i])
-            shader.set_ivec3(f"uMaterial[{i}].textureID",    texture_id[i])
-            shader.set_ivec3(f"uMaterial[{i}].pbrTextureID", pbr_texture_id[i])
-
-            if pbr:
-                shader.set_float(f"uMaterial[{i}].metallic",  option._materials[i].metallic)
-                shader.set_float(f"uMaterial[{i}].roughness", option._materials[i].roughness)
-                shader.set_float(f"uMaterial[{i}].ao",        option._materials[i].ao)
+                pbr_tex_id = glm.ivec3(
+                    gl_set_texture(material.metallic_map.texture_id),
+                    gl_set_texture(material.roughness_map.texture_id),
+                    gl_set_texture(material.ao_map.texture_id),
+                )
             else:
-                shader.set_vec3 (f"uMaterial[{i}].diffuse",   option._materials[i].diffuse)
-                shader.set_vec3 (f"uMaterial[{i}].specular",  option._materials[i].specular)
-                shader.set_float(f"uMaterial[{i}].shininess", option._materials[i].shininess)
+                pbr_tex_id = glm.ivec3(-1)
+
+            shader.set_vec4 (f"uMaterial[{i}].albedo",       glm.vec4(material.albedo, material.alpha))
+            shader.set_ivec3(f"uMaterial[{i}].textureID",    tex_id)
+            shader.set_ivec3(f"uMaterial[{i}].pbrTextureID", pbr_tex_id)
+
+            if pbr:
+                shader.set_float(f"uMaterial[{i}].metallic",  material.metallic)
+                shader.set_float(f"uMaterial[{i}].roughness", material.roughness)
+                shader.set_float(f"uMaterial[{i}].ao",        material.ao)
+            else:
+                shader.set_vec3 (f"uMaterial[{i}].diffuse",   material.diffuse)
+                shader.set_vec3 (f"uMaterial[{i}].specular",  material.specular)
+                shader.set_float(f"uMaterial[{i}].shininess", material.shininess)
 
         shader.set_bool("uIsFloor",       option._is_floor)
         shader.set_vec3("uGridColor",     option._grid_color)
@@ -378,14 +382,7 @@ class Render:
         shader.set_float("uDispScale", option._disp_scale)
 
         # final rendering
-        glBindVertexArray(option._vao.id)
-        if option._instance_num == 1:
-            glDrawElements(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None)
-        else:
-            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, option._instance_num)
-
-        # unbind vao
-        glBindVertexArray(0)
+        Render._draw_vao(option)
 
     @staticmethod
     def draw_shadow(option: RenderOptions, shader: core.Shader):
@@ -396,39 +393,17 @@ class Render:
         
         shader.use()
 
-        shader.set_mat4("uLightSpaceMatrix", Render.render_info.light_matrix)
+        if not shader.is_view_updated:
+            shader.set_mat4("uLightSpaceMatrix", Render.render_info.light_matrix)
+            shader.is_view_updated = True
 
-        if option._use_skinning:
-            shader.set_bool(f"uIsSkinned", True)
-            shader.set_multiple_mat4("uLbsJoints", option._buffer_xforms)
-        else:
-            shader.set_bool(f"uIsSkinned", False)
-            shader.set_int("uInstanceNum", option._instance_num)
-            if option._instance_num == 1:
-                T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
-                R = glm.mat4(option._orientation)
-                S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
-                shader.set_mat4("uModel", T * R * S)
-            else:
-                instance_transforms = []
-                for i in range(option._instance_num):
-                    T = glm.translate(glm.mat4(1.0), glm.vec3(option._position[i]))
-                    R = glm.mat4(option._orientation[i])
-                    S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale[i]))
-                    instance_transforms.append(T * R * S)
-                shader.set_multiple_mat4("uInstanceModel", instance_transforms)
+        shader.set_bool("uIsSkinned", option._use_skinning)
+        Render._upload_transform(option, shader)
 
         # final rendering
         glCullFace(GL_FRONT)
-        glBindVertexArray(option._vao.id)
-        if option._instance_num == 1:
-            glDrawElements(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None)
-        else:
-            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, option._instance_num)
+        Render._draw_vao(option)
         glCullFace(GL_BACK)
-
-        # unbind vao
-        glBindVertexArray(0)
 
     @staticmethod
     def draw_text(option: RenderOptions, shader: core.Shader, on_screen=False):
@@ -558,6 +533,7 @@ class Render:
     @staticmethod
     def clear():
         Render.font_texture = None
+        Render.irradiance_map = None
         TextureLoader.clear()
 
 """ Rendering options for a primitive (e.g. position, orientation, material, etc.) """
@@ -695,8 +671,7 @@ class RenderOptions:
         return self
     
     def text_color(self, color):
-        self._materials[0].albedo(glm.vec3(color))
-        return self
+        return self.albedo(color)
 
     def texture(self, filename, texture_type=TextureType.eALBEDO, material_id=0):
         if len(self._materials) == 0:
@@ -789,9 +764,9 @@ class RenderOptions:
             print(f"Instance number exceeds the limit: {num} > {MAX_INSTANCE_NUM}")
 
         self._instance_num = min(max(num, 1), MAX_INSTANCE_NUM)
-        self._position = [self._position] * self._instance_num
-        self._orientation = [self._orientation] * self._instance_num
-        self._scale = [self._scale] * self._instance_num
+        self._position = [glm.vec3(self._position) for _ in range(self._instance_num)]
+        self._orientation = [glm.mat3(self._orientation) for _ in range(self._instance_num)]
+        self._scale = [glm.vec3(self._scale) for _ in range(self._instance_num)]
         return self
 
 """ Multiple rendering options for a primitive """
@@ -841,8 +816,8 @@ class RenderOptionsVec:
             option.transform(position, orientation)
         return self
     
-    def transform_of(self, index, transform):
-        self.options[index].transform(transform)
+    def transform_of(self, index, position, orientation):
+        self.options[index].transform(position, orientation)
         return self
     
     def alpha(self, alpha, material_id=0):
@@ -857,7 +832,7 @@ class RenderOptionsVec:
 
     def update_skeleton(self, model: Model):
         """ Only used for Render.skeleton """
-        xforms = model.pose.skeleton_xforms()
+        xforms = model.pose.skeleton_xforms
         for idx, option in enumerate(self.options):
             position = glm.vec3(*xforms[idx, :3, 3].ravel())
             orientation = glm.mat3(*xforms[idx, :3, :3].T.ravel())

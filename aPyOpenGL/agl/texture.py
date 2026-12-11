@@ -29,8 +29,13 @@ def get_texture_data(filename, channels="RGBA", hdr=False):
     height, width = texture_image.shape[:2]
     return texture_data, height, width
 
-def render_cube():
-    vao = core.Cube()
+def _delete_texture(tid):
+    if tid:
+        glDeleteTextures([tid])
+
+def render_cube(vao=None):
+    if vao is None:
+        vao = core.Cube()
     glCullFace(GL_FRONT) # for inner faces
     glBindVertexArray(vao.id)
     glDrawElements(GL_TRIANGLES, len(vao.indices), GL_UNSIGNED_INT, None)
@@ -86,7 +91,7 @@ class TextureLoader:
     @staticmethod
     def create(path, nearest=False):
         if path in TextureLoader.__texture_map:
-            glDeleteTextures(1, TextureLoader.__texture_map[path].texture_id)
+            _delete_texture(TextureLoader.__texture_map[path].texture_id)
             del TextureLoader.__texture_map[path]
         
         texture_id = TextureLoader.generate_texture(path, nearest)
@@ -98,7 +103,7 @@ class TextureLoader:
     @staticmethod
     def create_cubemap(dirname):
         if dirname in TextureLoader.__cubemap_texture_map:
-            glDeleteTextures(1, TextureLoader.__cubemap_texture_map[dirname].texture_id)
+            _delete_texture(TextureLoader.__cubemap_texture_map[dirname].texture_id)
             del TextureLoader.__cubemap_texture_map[dirname]
         
         texture_id = TextureLoader.generate_cubemap_texture(dirname)
@@ -110,7 +115,7 @@ class TextureLoader:
     @staticmethod
     def create_hdr(path):
         if path in TextureLoader.__hdr_texture_map:
-            glDeleteTextures(1, TextureLoader.__hdr_texture_map[path].texture_id)
+            _delete_texture(TextureLoader.__hdr_texture_map[path].texture_id)
             del TextureLoader.__hdr_texture_map[path]
         
         texture_id = TextureLoader.generate_hdr_texture(path)
@@ -120,13 +125,13 @@ class TextureLoader:
         return texture
     
     @staticmethod
-    def create_irradiance_map(path):
+    def create_irradiance_map(path, equirect_to_cubemap_shader: core.Shader):
         if path in TextureLoader.__irradiance_map:
-            glDeleteTextures(1, TextureLoader.__irradiance_map[path].texture_id)
+            _delete_texture(TextureLoader.__irradiance_map[path].texture_id)
             del TextureLoader.__irradiance_map[path]
         
         hdr_texture = TextureLoader.load_hdr(path)
-        texture_id = TextureLoader.generate_irradiance_map(hdr_texture)
+        texture_id = TextureLoader.generate_irradiance_map(hdr_texture, equirect_to_cubemap_shader)
         texture = Texture(path, texture_id)
         TextureLoader.__irradiance_map[path] = texture
 
@@ -175,21 +180,15 @@ class TextureLoader:
 
     @staticmethod
     def clear():
-        for texture in TextureLoader.__texture_map.values():
-            glDeleteTextures(1, np.array(texture.texture_id, dtype=np.uint32))
-        TextureLoader.__texture_map.clear()
-
-        for texture in TextureLoader.__cubemap_texture_map.values():
-            glDeleteTextures(1, np.array(texture.texture_id, dtype=np.uint32))
-        TextureLoader.__cubemap_texture_map.clear()
-
-        for texture in TextureLoader.__hdr_texture_map.values():
-            glDeleteTextures(1, np.array(texture.texture_id, dtype=np.uint32))
-        TextureLoader.__hdr_texture_map.clear()
-
-        for texture in TextureLoader.__irradiance_map.values():
-            glDeleteTextures(1, np.array(texture.texture_id, dtype=np.uint32))
-        TextureLoader.__irradiance_map.clear()
+        for tex_map in (
+            TextureLoader.__texture_map,
+            TextureLoader.__cubemap_texture_map,
+            TextureLoader.__hdr_texture_map,
+            TextureLoader.__irradiance_map,
+        ):
+            for texture in tex_map.values():
+                _delete_texture(texture.texture_id)
+            tex_map.clear()
     
     @staticmethod
     def generate_texture(filename, nearest=False):
@@ -295,15 +294,18 @@ class TextureLoader:
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, hdr_texture.texture_id)
 
+        cube = core.Cube()
         glViewport(0, 0, BACKGROUND_MAP_SIZE, BACKGROUND_MAP_SIZE) # don't forget to configure the viewport to the capture dimensions.
         glBindFramebuffer(GL_FRAMEBUFFER, capture_fbo)
         for i in range(6):
             equirect_to_cubemap_shader.set_mat4("uView", capture_views[i])
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, irradiance_map, 0)
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-            render_cube()
+            render_cube(cube)
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glDeleteFramebuffers(1, [capture_fbo])
+        glDeleteRenderbuffers(1, [capture_rbo])
 
         return irradiance_map
 
