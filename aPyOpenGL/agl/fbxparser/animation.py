@@ -5,10 +5,10 @@ import glm
 import numpy as np
 
 from .keyframe import KeyInterpType, Keyframe, NodeKeyframes, SceneKeyframes
+from .skeleton import FBX_EULER_ORDER_MAP
 
 FbxAnimLayer = fbx.FbxAnimLayer
 FbxCriteria  = fbx.FbxCriteria
-FbxEuler     = fbx.FbxEuler
 FbxNode      = fbx.FbxNode
 
 def get_scene_animation(
@@ -97,18 +97,9 @@ def get_keyframe_animation(
 
     # rotation order
     order = node.GetRotationOrder(FbxNode.eSourcePivot)
-    if order == FbxEuler.eOrderXYZ:
-        node_kfs.euler_order = glm.ivec3(0, 1, 2)
-    elif order == FbxEuler.eOrderXZY:
-        node_kfs.euler_order = glm.ivec3(0, 2, 1)
-    elif order == FbxEuler.eOrderYXZ:
-        node_kfs.euler_order = glm.ivec3(1, 0, 2)
-    elif order == FbxEuler.eOrderYZX:
-        node_kfs.euler_order = glm.ivec3(1, 2, 0)
-    elif order == FbxEuler.eOrderZXY:
-        node_kfs.euler_order = glm.ivec3(2, 0, 1)
-    elif order == FbxEuler.eOrderZYX:
-        node_kfs.euler_order = glm.ivec3(2, 1, 0)
+    mapped = FBX_EULER_ORDER_MAP.get(order)
+    if mapped is not None:
+        node_kfs.euler_order = glm.ivec3(*mapped)
     else:
         print(f"Warning: unsupported rotation order {order}")
     

@@ -5,15 +5,28 @@ from .parser import TextureInfo
 
 FbxCriteria = fbx.FbxCriteria
 
+_ALPHA_SOURCES = ("None", "RGB Intensity", "Black")
+_MAPPING_TYPES = ("Null", "Planar", "Spherical", "Cylindrical", "Box", "Face", "UV", "Environment")
+_PLANAR_NORMALS = ("X", "Y", "Z")
+_BLEND_MODES = (
+    "Translucent", "Additive", "Modulate", "Modulate2", "Over", "Normal", "Dissolve", "Darken", "ColorBurn", "LinearBurn",
+    "DarkerColor", "Lighten", "Screen", "ColorDodge", "LinearDodge", "LighterColor", "SoftLight", "HardLight", "VividLight",
+    "LinearLight", "PinLight", "HardMix", "Difference", "Exclusion", "Substract", "Divide", "Hue", "Saturation", "Color",
+    "Luminosity", "Overlay",
+)
+_MATERIAL_USES = ("Model Material", "Default Material")
+_TEXTURE_USES = ("Standard", "Shadow Map", "Light Map", "Spherical Reflexion Map", "Sphere Reflexion Map", "Bump Normal Map")
+
 def get_textures(geometry) -> list[TextureInfo]:
     textures = []
-    if geometry.GetNode() is None:
+    node = geometry.GetNode()
+    if node is None:
         return textures
     
     criteria = FbxCriteria.ObjectType(fbx.FbxSurfaceMaterial.ClassId)
-    num_materials = geometry.GetNode().GetSrcObjectCount(criteria)
+    num_materials = node.GetSrcObjectCount(criteria)
     for material_idx in range(num_materials):
-        material = geometry.GetNode().GetSrcObject(criteria, material_idx)
+        material = node.GetSrcObject(criteria, material_idx)
         
         if material is None:
             continue
@@ -30,25 +43,28 @@ def find_and_display_texture_info_by_property(property, material_idx):
         return []
     
     textures = []
-    
+    prop_name = str(property.GetName())
     criteria = FbxCriteria.ObjectType(fbx.FbxTexture.ClassId)
-    texture_count = property.GetSrcObjectCount()
+    texture_count = property.GetSrcObjectCount(criteria)
     for j in range(texture_count):
-        layered_texture = property.GetSrcObject(criteria, j)
-        if isinstance(layered_texture, fbx.FbxLayeredTexture):
-            for k in range(layered_texture.GetSrcObjectCount()):
+        obj = property.GetSrcObject(criteria, j)
+        if obj is None:
+            continue
+        if isinstance(obj, fbx.FbxLayeredTexture):
+            layered_texture = obj
+            for k in range(layered_texture.GetSrcObjectCount(criteria)):
                 texture = layered_texture.GetSrcObject(criteria, k)
+                if texture is None:
+                    continue
                 blend_mode = layered_texture.GetTextureBlendMode(k)
 
                 texture_info = get_file_texture(texture, blend_mode)
-                texture_info.property = str(property.GetName())
+                texture_info.property = prop_name
                 texture_info.connected_material = material_idx
                 textures.append(texture_info)
         else:
-            texture = property.GetSrcObject(criteria, j)
-            
-            texture_info = get_file_texture(texture, -1)
-            texture_info.property = str(property.GetName())
+            texture_info = get_file_texture(obj, -1)
+            texture_info.property = prop_name
             texture_info.connected_material = material_idx
             textures.append(texture_info)
             
@@ -77,38 +93,26 @@ def get_file_texture(texture, blend_mode):
     info.rotation_w = texture.GetRotationW()
 
     # get texture alpha properties
-    alpha_sources = [ "None", "RGB Intensity", "Black" ]
-    info.alpha_source = alpha_sources[texture.GetAlphaSource()]
+    info.alpha_source = _ALPHA_SOURCES[texture.GetAlphaSource()]
     info.crop_left = texture.GetCroppingLeft()
     info.crop_top = texture.GetCroppingTop()
     info.crop_right = texture.GetCroppingRight()
     info.crop_bottom = texture.GetCroppingBottom()
 
     # get texture mapping types
-    mapping_types = [ "Null", "Planar", "Spherical", "Cylindrical", "Box", "Face", "UV", "Environment" ]
-    info.mapping_type = mapping_types[texture.GetMappingType()]
+    info.mapping_type = _MAPPING_TYPES[texture.GetMappingType()]
     
     if texture.GetMappingType() == fbx.FbxTexture.ePlanar:
-        planar_mapping_normals = [ "X", "Y", "Z" ]
-        info.planar_mapping_normal = planar_mapping_normals[texture.GetPlanarMappingNormal()]
+        info.planar_mapping_normal = _PLANAR_NORMALS[texture.GetPlanarMappingNormal()]
 
     # get blend modes
-    blend_modes = [ "Translucent", "Additive", "Modulate", "Modulate2", "Over", "Normal", "Dissolve", "Darken", "ColorBurn", "LinearBurn",
-                    "DarkerColor", "Lighten", "Screen", "ColorDodge", "LinearDodge", "LighterColor", "SoftLight", "HardLight", "VividLight",
-                    "LinearLight", "PinLight", "HardMix", "Difference", "Exclusion", "Substract", "Divide", "Hue", "Saturation", "Color",
-                    "Luminosity", "Overlay" ]
-    
     if blend_mode >= 0:
-        info.blend_mode = blend_modes[blend_mode]
+        info.blend_mode = _BLEND_MODES[blend_mode]
     
     info.alpha = texture.GetDefaultAlpha()
 
     # get texture uses
-    if isinstance(texture, fbx.FbxFileTexture):
-        material_uses = [ "Model Material", "Default Material" ]
-        info.material_use = material_uses[texture.GetMaterialUse()]
-
-    texture_uses = [ "Standard", "Shadow Map", "Light Map", "Spherical Reflexion Map", "Sphere Reflexion Map", "Bump Normal Map" ]
-    info.texture_use = texture_uses[texture.GetTextureUse()]
+    info.material_use = _MATERIAL_USES[texture.GetMaterialUse()]
+    info.texture_use = _TEXTURE_USES[texture.GetTextureUse()]
 
     return info

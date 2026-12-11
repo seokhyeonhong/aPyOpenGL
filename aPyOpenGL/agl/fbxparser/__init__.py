@@ -1,6 +1,10 @@
 try:
     import fbx
+    _HAS_FBX = True
+except ImportError:
+    _HAS_FBX = False
 
+if _HAS_FBX:
     from .animation import *
     from .material import *
     from .mesh import *
@@ -9,5 +13,3 @@ try:
     from .skin import *
     from .texture import *
     from .keyframe import *
-except ImportError:
-    pass

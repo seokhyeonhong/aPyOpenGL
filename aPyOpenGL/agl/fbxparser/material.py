@@ -6,16 +6,24 @@ import glm
 
 from .parser import MaterialInfo
 
+_VEC3_PROPS = (
+    (fbx.FbxSurfaceMaterial.sAmbient, "ambient"),
+    (fbx.FbxSurfaceMaterial.sDiffuse, "diffuse"),
+    (fbx.FbxSurfaceMaterial.sSpecular, "specular"),
+    (fbx.FbxSurfaceMaterial.sEmissive, "emissive"),
+)
+
 def get_materials(geometry) -> list[MaterialInfo]:
     materials = []
 
+    node = None
+    material_count = 0
     if geometry:
         node = geometry.GetNode()
         if node:
             material_count = node.GetMaterialCount()
     
     if material_count > 0:
-        color = fbx.FbxColor()
         for count in range(material_count):
             info = MaterialInfo()
             info.material_id = count
@@ -33,145 +41,54 @@ def get_materials(geometry) -> list[MaterialInfo]:
                 if material.GetClassId().Is(fbx.FbxSurfaceMaterial.ClassId):
                     info.type = "default"
 
-                    # ambient
-                    ambient_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sAmbient)
-                    if ambient_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble3(ambient_prop).Get()
-                        color.Set(val[0], val[1], val[2])
-                        info.ambient = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # diffuse
-                    diffuse_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sDiffuse)
-                    if diffuse_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble3(diffuse_prop).Get()
-                        color.Set(val[0], val[1], val[2])
-                        info.diffuse = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-                    
-                    # specular
-                    specular_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sSpecular)
-                    if specular_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble3(specular_prop).Get()
-                        color.Set(val[0], val[1], val[2])
-                        info.specular = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-                        
-                    # emissive
-                    emissive_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sEmissive)
-                    if emissive_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble3(emissive_prop).Get()
-                        color.Set(val[0], val[1], val[2])
-                        info.emissive = glm.vec3(color.mRed, color.mGreen, color.mBlue)
+                    for prop_name, attr_name in _VEC3_PROPS:
+                        prop = material.FindProperty(prop_name)
+                        if prop.IsValid():
+                            val = FbxCommon.FbxPropertyDouble3(prop).Get()
+                            setattr(info, attr_name, glm.vec3(val[0], val[1], val[2]))
 
                     # opacity
                     opacity_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sTransparencyFactor)
                     if opacity_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble1(opacity_prop).Get()
-                        info.opacity = 1.0 - val
+                        info.opacity = 1.0 - FbxCommon.FbxPropertyDouble1(opacity_prop).Get()
 
                     # shininess
                     shininess_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sShininess)
                     if shininess_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble1(shininess_prop).Get()
-                        info.shininess = val
+                        info.shininess = FbxCommon.FbxPropertyDouble1(shininess_prop).Get()
 
                     # reflectivity
                     reflectivity_prop = material.FindProperty(fbx.FbxSurfaceMaterial.sReflectionFactor)
                     if reflectivity_prop.IsValid():
-                        val = FbxCommon.FbxPropertyDouble1(reflectivity_prop).Get()
-                        info.reflectivity = val
+                        info.reflectivity = FbxCommon.FbxPropertyDouble1(reflectivity_prop).Get()
 
                     materials.append(info)
-                    
-                elif material.GetClassId().Is(fbx.FbxSurfacePhong.ClassId):
-                    info.type = "phong"
-
-                    # ambient
-                    val = material.Ambient.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.ambient = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # diffuse
-                    val = material.Diffuse.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.diffuse = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # specular
-                    val = material.Specular.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.specular = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # emissive
-                    val = material.Emissive.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.emissive = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # opacity
-                    val = material.TransparencyFactor.Get()
-                    info.opacity = 1.0 - val
-
-                    # shininess
-                    val = material.Shininess.Get()
-                    info.shininess = val
-
-                    # reflectivity
-                    val = material.ReflectionFactor.Get()
-                    info.reflectivity = val
-
-                    materials.append(info)
-
-                elif material.GetClassId().Is(fbx.FbxSurfaceLambert.ClassId):
-                    info.type = "lambert"
-
-                    # ambient
-                    val = material.Ambient.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.ambient = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # diffuse
-                    val = material.Diffuse.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.diffuse = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # emissive
-                    val = material.Emissive.Get()
-                    color.Set(val[0], val[1], val[2])
-                    info.emissive = glm.vec3(color.mRed, color.mGreen, color.mBlue)
-
-                    # opacity
-                    val = material.TransparencyFactor.Get()
-                    info.opacity = 1.0 - val
-
-                    materials.append(info)
-
                 else:
                     print("Unknown material type: ", material.GetClassId().GetName())
 
     return materials
 
 def get_polygon_material_connection(mesh):
-    material_connection = []
-
     polygon_count = mesh.GetPolygonCount()
+    material_count = mesh.GetElementMaterialCount()
     is_all_same = True
-    for l in range(mesh.GetElementMaterialCount()):
+    for l in range(material_count):
         material_element = mesh.GetElementMaterial(l)
         if material_element.GetMappingMode() == fbx.FbxLayerElement.eByPolygon:
             is_all_same = False
             break
-    
-    if is_all_same:
-        if mesh.GetElementMaterialCount() == 0:
-            material_connection = [-1] * polygon_count
-        else:
-            material_element = mesh.GetElementMaterial(0)
-            if material_element.GetMappingMode() == fbx.FbxLayerElement.eAllSame:
-                material_id = material_element.GetIndexArray().GetAt(0)
-                material_connection = [material_id] * polygon_count
-    else:
-        material_connection = [0] * polygon_count
-        for i in range(polygon_count):
-            material_num = mesh.GetElementMaterialCount()
-            if material_num >= 1:
-                material_element = mesh.GetElementMaterial(0)
-                material_connection[i] = material_element.GetIndexArray().GetAt(i)
 
-    return material_connection
+    if is_all_same:
+        if material_count == 0:
+            return [-1] * polygon_count
+        material_element = mesh.GetElementMaterial(0)
+        if material_element.GetMappingMode() == fbx.FbxLayerElement.eAllSame:
+            material_id = material_element.GetIndexArray().GetAt(0)
+            return [material_id] * polygon_count
+        return []
+
+    if material_count >= 1:
+        material_element = mesh.GetElementMaterial(0)
+        index_array = material_element.GetIndexArray()
+        return [index_array.GetAt(i) for i in range(polygon_count)]
+    return [0] * polygon_count
