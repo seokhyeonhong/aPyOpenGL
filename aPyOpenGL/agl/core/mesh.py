@@ -14,27 +14,27 @@ class VAO:
 class VertexGL:
     def __init__(
         self,
-        position         : glm.vec3 = glm.vec3(0),
-        normal           : glm.vec3 = glm.vec3(0),
-        uv               : glm.vec2 = glm.vec2(0),
-        tangent          : glm.vec3 = glm.vec3(0),
-        bitangent        : glm.vec3 = glm.vec3(0),
+        position         : glm.vec3 = None,
+        normal           : glm.vec3 = None,
+        uv               : glm.vec2 = None,
+        tangent          : glm.vec3 = None,
+        bitangent        : glm.vec3 = None,
         material_id      : int      = 0,
-        skinning_indices1: glm.vec4 = glm.vec4(0),
-        skinning_weights1: glm.vec4 = glm.vec4(0),
-        skinning_indices2: glm.vec4 = glm.vec4(0),
-        skinning_weights2: glm.vec4 = glm.vec4(0)
+        skinning_indices1: glm.vec4 = None,
+        skinning_weights1: glm.vec4 = None,
+        skinning_indices2: glm.vec4 = None,
+        skinning_weights2: glm.vec4 = None
     ):
-        self.position          = position
-        self.normal            = normal
-        self.uv                = uv
-        self.tangent           = tangent
-        self.bitangent         = bitangent
+        self.position          = glm.vec3(0) if position is None else position
+        self.normal            = glm.vec3(0) if normal is None else normal
+        self.uv                = glm.vec2(0) if uv is None else uv
+        self.tangent           = glm.vec3(0) if tangent is None else tangent
+        self.bitangent         = glm.vec3(0) if bitangent is None else bitangent
         self.material_id       = material_id
-        self.skinning_indices1 = skinning_indices1
-        self.skinning_weights1 = skinning_weights1
-        self.skinning_indices2 = skinning_indices2
-        self.skinning_weights2 = skinning_weights2
+        self.skinning_indices1 = glm.vec4(0) if skinning_indices1 is None else skinning_indices1
+        self.skinning_weights1 = glm.vec4(0) if skinning_weights1 is None else skinning_weights1
+        self.skinning_indices2 = glm.vec4(0) if skinning_indices2 is None else skinning_indices2
+        self.skinning_weights2 = glm.vec4(0) if skinning_weights2 is None else skinning_weights2
 
 class MeshGL:
     def __init__(self, vao=None, vertices=None, indices=None):
@@ -51,89 +51,39 @@ class MeshGL:
     def generate_vertices(self):
         pass
 
+_VERTEX_ATTRS = (
+    ("position", 3, np.float32, False),
+    ("normal", 3, np.float32, False),
+    ("uv", 2, np.float32, False),
+    ("tangent", 3, np.float32, False),
+    ("bitangent", 3, np.float32, False),
+    ("material_id", 1, np.int32, True),
+    ("skinning_indices1", 4, np.int32, True),
+    ("skinning_weights1", 4, np.float32, False),
+    ("skinning_indices2", 4, np.int32, True),
+    ("skinning_weights2", 4, np.float32, False),
+)
+
 def bind_mesh(vertex_array: list[VertexGL], indices, compute_tangent=True) -> VAO:
     # compute tangent and bitangent
     if compute_tangent:
         vertex_array = compute_tangent_space(vertex_array, indices)
 
     id   = glGenVertexArrays(1)
-    vbos = glGenBuffers(10)
+    vbos = glGenBuffers(len(_VERTEX_ATTRS))
     ebo  = glGenBuffers(1)
 
     glBindVertexArray(id)
-    # glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
-    # glBufferData(GL_ARRAY_BUFFER, VertexGL.sizeof(), vertex_array, GL_STATIC_DRAW)
-    # glBufferData(GL_ARRAY_BUFFER, VertexGL.sizeof() * len(vertex_array), vertex_array, GL_STATIC_DRAW)
 
-    # position
-    data = np.array([v.position for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[0])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(0)
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # normal
-    data = np.array([v.normal for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[1])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(1)
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # tex_coord
-    data = np.array([v.uv for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[2])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(2)
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # tangent
-    data = np.array([v.tangent for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[3])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(3)
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # bitangent
-    data = np.array([v.bitangent for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[4])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(4)
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # material id
-    data = np.array([v.material_id for v in vertex_array], dtype=np.int32).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[5])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(5)
-    glVertexAttribIPointer(5, 1, GL_INT, 0, ctypes.c_void_p(0))
-
-    # skinning indices
-    data = np.array([v.skinning_indices1 for v in vertex_array], dtype=np.int32).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[6])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(6)
-    glVertexAttribIPointer(6, 4, GL_INT, 0, ctypes.c_void_p(0))
-
-    # skinning weights
-    data = np.array([v.skinning_weights1 for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[7])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(7)
-    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
-
-    # skinning indices
-    data = np.array([v.skinning_indices2 for v in vertex_array], dtype=np.int32).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[8])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(8)
-    glVertexAttribIPointer(8, 4, GL_INT, 0, ctypes.c_void_p(0))
-
-    # skinning weights
-    data = np.array([v.skinning_weights2 for v in vertex_array]).flatten()
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[9])
-    glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
-    glEnableVertexAttribArray(9)
-    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
+    for idx, (attr, size, dtype, is_int) in enumerate(_VERTEX_ATTRS):
+        data = np.asarray([getattr(v, attr) for v in vertex_array], dtype=dtype).ravel()
+        glBindBuffer(GL_ARRAY_BUFFER, vbos[idx])
+        glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
+        glEnableVertexAttribArray(idx)
+        if is_int:
+            glVertexAttribIPointer(idx, size, GL_INT, 0, ctypes.c_void_p(0))
+        else:
+            glVertexAttribPointer(idx, size, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
 
     # indices
     data = np.array(indices, dtype=np.uint32).flatten()

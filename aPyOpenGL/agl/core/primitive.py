@@ -3,12 +3,26 @@ import numpy as np
 
 from .mesh import *
 
-def get_color_by_position(position):
-    colors = []
-    for p in position:
-        normalized = glm.normalize(p)
-        colors.append(normalized)
-    return colors
+def _init_mesh_vao(vao_self, positions, normals, tex_coords, indices):
+    vertices = to_vertex_array(positions, normals, tex_coords)
+    vao = bind_mesh(vertices, indices)
+    VAO.__init__(vao_self, vao.id, vao.vbos, vao.ebo, vao.indices)
+
+def _add_cap(positions, normals, tex_coords, indices, x, z, y, radius, top=False):
+    normal = glm.vec3(0, 1 if top else -1, 0)
+    center = len(positions)
+    positions.append(glm.vec3(0, y, 0))
+    normals.append(normal)
+    tex_coords.append(glm.vec2(0.5, 0.5))
+    sectors = len(x) - 1
+    for i in range(sectors + 1):
+        positions.append(glm.vec3(x[i], y, z[i]))
+        normals.append(normal)
+        tex_coords.append(glm.vec2(z[i] / radius * 0.5 + 0.5, x[i] / radius * 0.5 + 0.5))
+        if i < sectors:
+            i0, i1 = center + 1 + i, center + 2 + i
+            indices.extend((center, i0, i1) if top else (center, i1, i0))
+
 """
    v2----- v1
   /        / 
@@ -16,10 +30,7 @@ def get_color_by_position(position):
 """
 class Plane(VAO):
     def __init__(self, width=1.0, height=1.0):
-        positions, normals, tex_coords, indices = self.generate_vertices(width, height)
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices(width, height))
 
     @staticmethod
     def generate_vertices(width, height):
@@ -49,10 +60,7 @@ class Plane(VAO):
 """
 class Cube(VAO):
     def __init__(self):
-        positions, normals, tex_coords, indices = self.generate_vertices()
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices())
 
     @staticmethod
     def generate_vertices():
@@ -121,10 +129,7 @@ class Sphere(VAO):
         stacks=16,
         sectors=16
     ):
-        positions, normals, tex_coords, indices = self.generate_vertices(radius, stacks, sectors)
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices(radius, stacks, sectors))
 
     @staticmethod
     def generate_vertices(radius, stacks, sectors):
@@ -175,10 +180,7 @@ class Cone(VAO):
         height,
         sectors=16
     ):
-        positions, normals, tex_coords, indices = self.generate_vertices(radius, height, sectors)
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices(radius, height, sectors))
     
     @staticmethod
     def generate_vertices(radius, height, sectors):
@@ -207,19 +209,7 @@ class Cone(VAO):
                 indices.append(i+2)
 
         # bottom
-        positions.append(glm.vec3(0, -half_height, 0))
-        normals.append(glm.vec3(0, -1, 0))
-        tex_coords.append(glm.vec2(0.5, 0.5))
-
-        for i in range(sectors+1):
-            positions.append(glm.vec3(x[i], -half_height, z[i]))
-            normals.append(glm.vec3(0, -1, 0))
-            tex_coords.append(glm.vec2(z[i] / radius * 0.5 + 0.5, x[i] / radius * 0.5 + 0.5))
-
-            if i < sectors:
-                indices.append(sectors+2)
-                indices.append(sectors+4+i)
-                indices.append(sectors+3+i)
+        _add_cap(positions, normals, tex_coords, indices, x, z, -half_height, radius, top=False)
 
         return positions, normals, tex_coords, indices
 
@@ -230,10 +220,7 @@ class Cylinder(VAO):
         height,
         sectors=16
     ):
-        positions, normals, tex_coords, indices = self.generate_vertices(radius, height, sectors)
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices(radius, height, sectors))
     
     @staticmethod
     def generate_vertices(radius, height, sectors):
@@ -246,20 +233,7 @@ class Cylinder(VAO):
         z = radius * np.cos(theta)
 
         # top
-        positions.append(glm.vec3(0, half_height, 0))
-        normals.append(glm.vec3(0, 1, 0))
-        tex_coords.append(glm.vec2(0.5, 0.5))
-        
-        index_offset = len(positions)
-        for i in range(sectors+1):
-            positions.append(glm.vec3(x[i], half_height, z[i]))
-            normals.append(glm.vec3(0, 1, 0))
-            tex_coords.append(glm.vec2(z[i] / radius * 0.5 + 0.5, x[i] / radius * 0.5 + 0.5))
-
-            if i < sectors:
-                indices.append(index_offset - 1)
-                indices.append(index_offset + i)
-                indices.append(index_offset + i + 1)
+        _add_cap(positions, normals, tex_coords, indices, x, z, half_height, radius, top=True)
         
         # side
         index_offset = len(positions)
@@ -282,29 +256,13 @@ class Cylinder(VAO):
                 indices.append(index_offset + i * 2 + 2)
         
         # bottom
-        positions.append(glm.vec3(0, -half_height, 0))
-        normals.append(glm.vec3(0, -1, 0))
-        tex_coords.append(glm.vec2(0.5, 0.5))
-
-        index_offset = len(positions)
-        for i in range(sectors+1):
-            positions.append(glm.vec3(x[i], -half_height, z[i]))
-            normals.append(glm.vec3(0, -1, 0))
-            tex_coords.append(glm.vec2(z[i] / radius * 0.5 + 0.5, x[i] / radius * 0.5 + 0.5))
-
-            if i < sectors:
-                indices.append(index_offset - 1)
-                indices.append(index_offset + i + 1)
-                indices.append(index_offset + i)
+        _add_cap(positions, normals, tex_coords, indices, x, z, -half_height, radius, top=False)
         
         return positions, normals, tex_coords, indices
 
 class Pyramid(VAO):
     def __init__(self, radius, height, sectors=16):
-        positions, normals, tex_coords, indices = self.generate_vertices(radius, height, sectors)
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, *self.generate_vertices(radius, height, sectors))
 
     @staticmethod
     def generate_vertices(radius, height, sectors):
@@ -336,20 +294,7 @@ class Pyramid(VAO):
             indices.append(i*3 + 2)
         
         # bottom
-        positions.append(glm.vec3(0, -half_height, 0))
-        normals.append(glm.vec3(0, -1, 0))
-        tex_coords.append(glm.vec2(0.5, 0.5))
-
-        index_offset = len(positions)
-        for i in range(sectors+1):
-            positions.append(glm.vec3(x[i], -half_height, z[i]))
-            normals.append(glm.vec3(0, -1, 0))
-            tex_coords.append(glm.vec2(z[i] / radius * 0.5 + 0.5, x[i] / radius * 0.5 + 0.5))
-
-            if i < sectors:
-                indices.append(index_offset - 1)
-                indices.append(index_offset + i + 1)
-                indices.append(index_offset + i)
+        _add_cap(positions, normals, tex_coords, indices, x, z, -half_height, radius, top=False)
 
         return positions, normals, tex_coords, indices
 
@@ -368,9 +313,7 @@ class Arrow(VAO):
         tex_coords = cone_tex_coords + cylinder_tex_coords
         indices = cone_indices + [i + len(cone_positions) for i in cylinder_indices]
 
-        vertices = to_vertex_array(positions, normals, tex_coords)
-        vao = bind_mesh(vertices, indices)
-        super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
+        _init_mesh_vao(self, positions, normals, tex_coords, indices)
 
 class Cubemap(VAO):
     """

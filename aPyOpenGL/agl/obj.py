@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from OpenGL.GL import *
 import glm
 
 from .core import VAO, VertexGL, bind_mesh
@@ -41,12 +40,12 @@ def parse_obj(path, scale, verbose=False):
             
             # uv
             elif prefix == "vt":
-                tex_coord = glm.vec2(list(map(float, tokens[1:])))
+                tex_coord = glm.vec2(list(map(float, tokens[1:3])))
                 uvs.append(tex_coord)
             
             # normal
             elif prefix == "vn":
-                normal = glm.vec3(list(map(float, tokens[1:])))
+                normal = glm.vec3(list(map(float, tokens[1:4])))
                 normals.append(normal)
             
             # face
@@ -56,23 +55,13 @@ def parse_obj(path, scale, verbose=False):
                 if len(vertices) < 3:
                     raise Exception(f"Faces with less than 3 vertices are not supported: {line}")
                 
-                # Triangulate if the face has more than 3 vertices
-                elif len(vertices) == 3:
-                    # Simple triangle, directly use it
-                    for vtn in vertices:
+                # general fan triangulation, taking the first vertex as the anchor
+                for i in range(1, len(vertices) - 1):
+                    for vtn in (vertices[0], vertices[i], vertices[i + 1]):
                         position_index = int(vtn[0]) - 1
                         uv_index = int(vtn[1]) - 1 if len(vtn) > 1 and vtn[1] != "" else -1
                         normal_index = int(vtn[2]) - 1 if len(vtn) > 2 and vtn[2] != "" else -1
                         faces.append((position_index, uv_index, normal_index, current_mtl))
-                else:
-                    # general fan triangulation, taking the first vertex as the anchor
-                    for i in range(1, len(vertices) - 1):
-                        triangle = [vertices[0], vertices[i], vertices[i + 1]]
-                        for vtn in triangle:
-                            position_index = int(vtn[0]) - 1
-                            uv_index = int(vtn[1]) - 1 if len(vtn) > 1 and vtn[1] != "" else -1
-                            normal_index = int(vtn[2]) - 1 if len(vtn) > 2 and vtn[2] != "" else -1
-                            faces.append((position_index, uv_index, normal_index, current_mtl))
             # material
             elif prefix == "usemtl":
                 current_mtl = tokens[1]
@@ -85,7 +74,7 @@ def parse_obj(path, scale, verbose=False):
                 
     return positions, uvs, normals, faces, mtl_files
 
-def parse_mtl(path):
+def parse_mtl(path, verbose=False):
     if path is None:
         return {}
     
@@ -100,7 +89,7 @@ def parse_mtl(path):
 
         for line_idx, line in enumerate(lines):
             tokens = line.strip().split()
-            if not tokens:
+            if not tokens or tokens[0].startswith("#"):
                 continue
 
             prefix = tokens[0]
@@ -118,36 +107,29 @@ def parse_mtl(path):
             # diffuse - albedo in our renderer
             # This is because "diffuse" in our renderer is the color of diffuse light
             elif prefix == "Kd":
-                materials[material_name].albedo = glm.vec3(list(map(float, tokens[1:])))
+                if material_name is not None:
+                    materials[material_name].albedo = glm.vec3(list(map(float, tokens[1:])))
             
             # specular
             elif prefix == "Ks":
-                materials[material_name].specular = glm.vec3(list(map(float, tokens[1:])))
+                if material_name is not None:
+                    materials[material_name].specular = glm.vec3(list(map(float, tokens[1:])))
             
             # shininess
             elif prefix == "Ns":
-                materials[material_name].shininess = float(tokens[1])
+                if material_name is not None:
+                    materials[material_name].shininess = float(tokens[1])
             
             # # texture - not supported yet
             # elif prefix == "map_Kd":
             #     materials[material_name]["texture"] = tokens[1]
 
             else:
-                print("Line {}: Unknown line {}".format(line_idx, line.replace("\n", "")))
+                if verbose:
+                    print("Line {}: Unknown line {}".format(line_idx, line.replace("\n", "")))
                 continue
     
     return materials
-
-def make_vertex(face, positions, uvs, normals, name_to_mtl_idx):
-    p_idx, uv_idx, n_idx, mtl_name = face
-
-    vertex = VertexGL()
-    vertex.position    = positions[p_idx]
-    vertex.uv          = uvs[uv_idx] if uv_idx != -1 else glm.vec2(0.0)
-    vertex.normal      = normals[n_idx] if n_idx != -1 else glm.vec3(0.0)
-    vertex.material_id = name_to_mtl_idx[mtl_name]
-
-    return vertex
 
 class Obj(VAO):
     def __init__(self, path, scale=1.0):
@@ -167,7 +149,7 @@ class Obj(VAO):
         for file in mtl_files:
             if file is not None:
                 mtl_dict.update(parse_mtl(file))
-        materials = [mtl_dict[name] for name in mtl_dict.keys()]
+        materials = list(mtl_dict.values())
         name_to_mtl_idx = {name: idx for idx, name in enumerate(mtl_dict.keys())}
 
         # generate vertices
@@ -175,7 +157,7 @@ class Obj(VAO):
             position    = positions[p_idx],
             normal      = normals[n_idx] if n_idx != -1 else glm.vec3(0),
             uv          = uvs[uv_idx] if uv_idx != -1 else glm.vec2(0),
-            material_id = name_to_mtl_idx[mtl_name]
+            material_id = name_to_mtl_idx.get(mtl_name, 0)
         ) for p_idx, uv_idx, n_idx, mtl_name in faces]
 
         vertex_index = list(range(len(vertex_array)))

@@ -2,116 +2,77 @@ import numpy as np
 import torch
 
 from . import core
+from .const import INCH_TO_METER
 
-INCH_TO_METER = 0.0254
+
+def _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=False):
+    is_torch = torch.is_tensor(heightmap)
+    if not is_torch and not isinstance(heightmap, np.ndarray):
+        raise ValueError(f"Unsupported heightmap type: {type(heightmap)}")
+
+    H, W = heightmap.shape[-2:]
+    x_ = (x / h_scale) + (W / 2)
+    z_ = (z / h_scale) + (H / 2)
+
+    if is_torch:
+        x_fl, z_fl = torch.floor(x_), torch.floor(z_)
+        a0, a1 = x_ - x_fl, z_ - z_fl
+        x0 = torch.clamp(x_fl.long(), 0, W - 1)
+        x1 = torch.clamp(torch.ceil(x_).long(), 0, W - 1)
+        z0 = torch.clamp(z_fl.long(), 0, H - 1)
+        z1 = torch.clamp(torch.ceil(z_).long(), 0, H - 1)
+    else:
+        x_fl, z_fl = np.floor(x_), np.floor(z_)
+        a0, a1 = x_ - x_fl, z_ - z_fl
+        x0 = np.clip(x_fl.astype(np.int32), 0, W - 1)
+        x1 = np.clip(np.ceil(x_).astype(np.int32), 0, W - 1)
+        z0 = np.clip(z_fl.astype(np.int32), 0, H - 1)
+        z1 = np.clip(np.ceil(z_).astype(np.int32), 0, H - 1)
+
+    if paired:
+        batch_idx = (
+            torch.arange(heightmap.shape[0], device=heightmap.device)
+            if is_torch else np.arange(heightmap.shape[0])
+        )[:, None]
+        s0 = heightmap[batch_idx, z0, x0]
+        s1 = heightmap[batch_idx, z0, x1]
+        s2 = heightmap[batch_idx, z1, x0]
+        s3 = heightmap[batch_idx, z1, x1]
+    else:
+        s0 = heightmap[..., z0, x0]
+        s1 = heightmap[..., z0, x1]
+        s2 = heightmap[..., z1, x0]
+        s3 = heightmap[..., z1, x1]
+
+    return v_scale * ((s0 * (1 - a0) + s1 * a0) * (1 - a1) + (s2 * (1 - a0) + s3 * a0) * a1)
+
 
 def sample_height_numpy(heightmap, x, z, h_scale, v_scale):
-    H, W = heightmap.shape[-2:]
+    return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=False)
 
-    x_ = (x / h_scale) + (W / 2)
-    z_ = (z / h_scale) + (H / 2)
-
-    a0 = np.fmod(x_, 1)
-    a1 = np.fmod(z_, 1)
-
-    x0, x1 = np.floor(x_).astype(np.int32), np.ceil(x_).astype(np.int32)
-    z0, z1 = np.floor(z_).astype(np.int32), np.ceil(z_).astype(np.int32)
-
-    x0 = np.clip(x0, 0, W - 1)
-    x1 = np.clip(x1, 0, W - 1)
-    z0 = np.clip(z0, 0, H - 1)
-    z1 = np.clip(z1, 0, H - 1)
-
-    s0 = heightmap[..., z0, x0] # (N, H, W) or (H, W)
-    s1 = heightmap[..., z0, x1]
-    s2 = heightmap[..., z1, x0]
-    s3 = heightmap[..., z1, x1]
-
-    return v_scale * ((s0 * (1 - a0) + s1 * a0) * (1 - a1) + (s2 * (1 - a0) + s3 * a0) * a1)
 
 def sample_height_torch(heightmap, x, z, h_scale, v_scale):
-    H, W = heightmap.shape[-2:]
-
-    x_ = (x / h_scale) + (W / 2)
-    z_ = (z / h_scale) + (H / 2)
-
-    a0 = torch.fmod(x_, 1)
-    a1 = torch.fmod(z_, 1)
-
-    x0, x1 = torch.floor(x_).long(), torch.ceil(x_).long()
-    z0, z1 = torch.floor(z_).long(), torch.ceil(z_).long()
-
-    x0 = torch.clamp(x0, 0, W - 1)
-    x1 = torch.clamp(x1, 0, W - 1)
-    z0 = torch.clamp(z0, 0, H - 1)
-    z1 = torch.clamp(z1, 0, H - 1)
-
-    s0 = heightmap[..., z0, x0]
-    s1 = heightmap[..., z0, x1]
-    s2 = heightmap[..., z1, x0]
-    s3 = heightmap[..., z1, x1]
-
-    return v_scale * ((s0 * (1 - a0) + s1 * a0) * (1 - a1) + (s2 * (1 - a0) + s3 * a0) * a1)
+    return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=False)
 
 
 def sample_paired_height_numpy(heightmap, x, z, h_scale, v_scale):
-    H, W = heightmap.shape[-2:]
+    return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=True)
 
-    x_ = (x / h_scale) + (W / 2)
-    z_ = (z / h_scale) + (H / 2)
-
-    a0 = np.fmod(x_, 1)
-    a1 = np.fmod(z_, 1)
-
-    x0, x1 = np.floor(x_).astype(np.int32), np.ceil(x_).astype(np.int32)
-    z0, z1 = np.floor(z_).astype(np.int32), np.ceil(z_).astype(np.int32)
-
-    x0 = np.clip(x0, 0, W - 1)
-    x1 = np.clip(x1, 0, W - 1)
-    z0 = np.clip(z0, 0, H - 1)
-    z1 = np.clip(z1, 0, H - 1)
-
-    s0 = heightmap[np.arange(heightmap.shape[0])[:, None], z0, x0] # (Nh, Np)
-    s1 = heightmap[np.arange(heightmap.shape[0])[:, None], z0, x1]
-    s2 = heightmap[np.arange(heightmap.shape[0])[:, None], z1, x0]
-    s3 = heightmap[np.arange(heightmap.shape[0])[:, None], z1, x1]
-
-    return v_scale * ((s0 * (1 - a0) + s1 * a0) * (1 - a1) + (s2 * (1 - a0) + s3 * a0) * a1)
 
 def sample_paired_height_torch(heightmap, x, z, h_scale, v_scale):
-    H, W = heightmap.shape[-2:]
+    return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=True)
 
-    x_ = (x / h_scale) + (W / 2)
-    z_ = (z / h_scale) + (H / 2)
-
-    a0 = torch.fmod(x_, 1)
-    a1 = torch.fmod(z_, 1)
-
-    x0, x1 = torch.floor(x_).long(), torch.ceil(x_).long()
-    z0, z1 = torch.floor(z_).long(), torch.ceil(z_).long()
-
-    x0 = torch.clamp(x0, 0, W - 1)
-    x1 = torch.clamp(x1, 0, W - 1)
-    z0 = torch.clamp(z0, 0, H - 1)
-    z1 = torch.clamp(z1, 0, H - 1)
-    
-    s0 = heightmap[torch.arange(heightmap.shape[0])[:, None], z0, x0] # (Nh, Np)
-    s1 = heightmap[torch.arange(heightmap.shape[0])[:, None], z0, x1]
-    s2 = heightmap[torch.arange(heightmap.shape[0])[:, None], z1, x0]
-    s3 = heightmap[torch.arange(heightmap.shape[0])[:, None], z1, x1]
-
-    return v_scale * ((s0 * (1 - a0) + s1 * a0) * (1 - a1) + (s2 * (1 - a0) + s3 * a0) * a1)
 
 class Heightmap:
     def __init__(self, data, h_scale=INCH_TO_METER, v_scale=INCH_TO_METER, offset=None):
-        self.data = data
+        self.offset = float(np.mean(data)) if offset is None else offset
+        self.data = np.asarray(data, dtype=np.float32) - self.offset
         self.h_scale = h_scale
         self.v_scale = v_scale
-        self.offset = offset
         self.init_vao()
     
     def init_vao(self):
-        positions, normals, uvs, indices = self.get_vertex_data(self.data, self.h_scale, self.v_scale, self.offset)
+        positions, normals, uvs, indices = self.get_vertex_data(self.data, self.h_scale, self.v_scale, 0.0)
         self.vao = self.get_vao(positions, normals, uvs, indices)
     
     def sample(self, x, z):
@@ -127,8 +88,8 @@ class Heightmap:
         # create vertices from the heightmap data
         h, w = data.shape
 
-        offset = np.sum(data) / (h * w) if offset is None else offset
-        data -= offset
+        offset = float(np.mean(data)) if offset is None else offset
+        data = np.asarray(data, dtype=np.float32) - offset
         print(f"Loaded Heightmap: {h}x{w} points ({h_scale * h:.4f}m x {h_scale * w:.4f}m)")
 
         # vertex positions
@@ -136,7 +97,7 @@ class Heightmap:
         pz = h_scale * (np.arange(h, dtype=np.float32) - h / 2)
         px, pz = np.meshgrid(px, pz)
 
-        py = sample_height_numpy(data, px, pz, h_scale, v_scale)
+        py = data * v_scale
         positions = np.stack([px, py, pz], axis=-1)
 
         # vertex normals
@@ -181,12 +142,7 @@ class Heightmap:
         Returns:
             H: (Nh, Np) or (Np, )
         """
-        if isinstance(heightmap, np.ndarray):
-            return sample_height_numpy(heightmap, x, z, h_scale, v_scale)
-        elif isinstance(heightmap, torch.Tensor):
-            return sample_height_torch(heightmap, x, z, h_scale, v_scale)
-        else:
-            raise ValueError(f"Unsupported heightmap type: {type(heightmap)}")
+        return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=False)
         
     @staticmethod
     def sample_paired_height(heightmap, x, z, h_scale, v_scale):
@@ -200,9 +156,4 @@ class Heightmap:
         Returns:
             H: (Nh, Np)
         """
-        if isinstance(heightmap, np.ndarray):
-            return sample_paired_height_numpy(heightmap, x, z, h_scale, v_scale)
-        elif isinstance(heightmap, torch.Tensor):
-            return sample_paired_height_torch(heightmap, x, z, h_scale, v_scale)
-        else:
-            raise ValueError(f"Unsupported heightmap type: {type(heightmap)}")
+        return _sample_bilinear(heightmap, x, z, h_scale, v_scale, paired=True)
