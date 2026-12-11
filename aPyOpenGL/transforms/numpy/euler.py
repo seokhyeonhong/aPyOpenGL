@@ -3,6 +3,7 @@ import numpy as np
 from . import quat
 
 def to_rotmat(angles, order, radians=True):
+    order = order.lower()
     if not radians:
         angles = np.deg2rad(angles)
 
@@ -26,6 +27,7 @@ def to_rotmat(angles, order, radians=True):
     return np.matmul(np.matmul(Rs[0], Rs[1]), Rs[2])
 
 def to_quat(angles, order, radians=True):
+    order = order.lower()
     if not radians:
         angles = np.deg2rad(angles)
     

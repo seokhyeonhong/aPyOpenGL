@@ -1,6 +1,6 @@
 import torch
 
-from . import rotmat, quat, aaxis
+from . import rotmat, quat, aaxis, ortho6d
 
 """
 Operations
@@ -10,7 +10,10 @@ def interpolate(x_from, x_to, t):
     r_to,   p_to   = x_to[..., :3, :3], x_to[..., :3, 3]
 
     r = rotmat.interpolate(r_from, r_to, t)
-    p = p_from + (p_to - p_from) * t
+    t_arr = torch.tensor([t], dtype=p_from.dtype, device=p_from.device) if isinstance(t, (int, float)) else torch.as_tensor(t, dtype=p_from.dtype, device=p_from.device)
+    if t_arr.ndim == 0:
+        t_arr = t_arr.reshape(1)
+    p = p_from[..., None, :] + (p_to - p_from)[..., None, :] * t_arr[..., None]
 
     return rotmat.to_xform(r, translation=p)
 
@@ -64,4 +67,4 @@ def from_aaxis(a, translation=None):
     return aaxis.to_xform(a, translation=translation)
 
 def from_ortho6d(r, translation=None):
-    return rotmat.to_xform(r, translation=translation)
+    return ortho6d.to_xform(r, translation=translation)

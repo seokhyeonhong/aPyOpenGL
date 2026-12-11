@@ -13,12 +13,12 @@ def fk(local_ortho6d, root_pos, skeleton):
 def mul(r0, r1):
     r0_ = to_rotmat(r0)
     r1_ = to_rotmat(r1)
-    res = torch.matmul(r0, r1)
+    res = torch.matmul(r0_, r1_)
     return rotmat.to_ortho6d(res)
 
 def inv(r):
     r_ = to_rotmat(r)
-    res = torch.inverse(r_)
+    res = r_.transpose(-2, -1)
     return rotmat.to_ortho6d(res)
 
 """

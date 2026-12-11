@@ -39,8 +39,13 @@ def interpolate(q_from, q_to, t):
         interpolated quaternion (..., 4, t)
     """
 
+    is_1d = q_from.ndim == 1
+    if is_1d:
+        q_from = q_from[None]
+        q_to = q_to[None]
+
     # ensure t is a numpy array
-    if isinstance(t, float):
+    if isinstance(t, (int, float)):
         t = np.array([t], dtype=np.float32)
     t = np.zeros_like(q_from[..., 0:1]) + t # (..., t)
 
@@ -56,7 +61,7 @@ def interpolate(q_from, q_to, t):
 
     # omega = arccos(dot)
     linear = dot > 0.9999
-    omegas = np.arccos(dot[~linear]) # (...,)
+    omegas = np.arccos(np.clip(dot[~linear], -1.0, 1.0)) # (...,)
     omegas = omegas[..., None] # (..., 1)
     sin_omegas = np.sin(omegas) # (..., 1)
 
@@ -71,8 +76,9 @@ def interpolate(q_from, q_to, t):
     
     # interpolate
     q_interp = t0[..., None, :] * q_from_[..., :, None] + t1[..., None, :] * q_to_[..., :, None] # (..., 4, t)
+    q_interp = q_interp / (np.linalg.norm(q_interp, axis=-2, keepdims=True) + 1e-8)
     
-    return q_interp
+    return q_interp[0] if is_1d else q_interp
 
 def between_vecs(v_from, v_to):
     v_from_ = v_from / (np.linalg.norm(v_from, axis=-1, keepdims=True) + 1e-8) # (..., 3)

@@ -10,7 +10,7 @@ def interpolate(r_from, r_to, t):
     q_from = to_quat(r_from)
     q_to   = to_quat(r_to)
     q = quat.interpolate(q_from, q_to, t)
-    return quat.to_rotmat(q)
+    return quat.to_rotmat(q.transpose(-2, -1))
 
 def fk(local_rotmats, root_pos, skeleton):
     """
@@ -33,6 +33,9 @@ def fk(local_rotmats, root_pos, skeleton):
         global_pos.append(torch.einsum("...ij,...j->...i", global_rotmats[p], pre_pos[i]) + global_pos[p])
 
     return torch.stack(global_rotmats, dim=-3), torch.stack(global_pos, dim=-2)
+
+def inv(r):
+    return r.transpose(-2, -1)
 """
 Rotations to other representations
 """
@@ -109,7 +112,7 @@ def to_euler(rotmat, order, radians=True):
 
     # compute beta
     sign = -1.0 if (idx0 - idx2) % 3 == 2 else 1.0
-    beta = torch.asin(sign * rotmat[..., idx0, idx2])
+    beta = torch.asin(torch.clamp(sign * rotmat[..., idx0, idx2], -1.0, 1.0))
 
     # compute alpha
     sign = -1.0 if (idx0 - idx2) % 3 == 1 else 1.0

@@ -9,6 +9,14 @@ def fk(local_ortho6d, root_pos, skeleton):
     global_rotmats, global_pos = rotmat.fk(to_rotmat(local_ortho6d), root_pos, skeleton)
     return rotmat.to_ortho6d(global_rotmats), global_pos
 
+def mul(r0, r1):
+    res = np.matmul(to_rotmat(r0), to_rotmat(r1))
+    return rotmat.to_ortho6d(res)
+
+def inv(r):
+    res = np.swapaxes(to_rotmat(r), -2, -1)
+    return rotmat.to_ortho6d(res)
+
 """
 Orthonormal 6D rotation to other representation
 """

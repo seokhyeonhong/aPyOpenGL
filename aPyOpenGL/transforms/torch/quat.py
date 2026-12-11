@@ -44,9 +44,13 @@ def interpolate(q_from, q_to, t):
         interpolated quaternion (..., 4, t)
     """
     device = q_from.device
+    is_1d = q_from.ndim == 1
+    if is_1d:
+        q_from = q_from[None]
+        q_to = q_to[None]
     
     # ensure t is a torch tensor
-    if isinstance(t, float):
+    if isinstance(t, (int, float)):
         t = torch.tensor([t], dtype=torch.float32, device=device)
     t = torch.zeros_like(q_from[..., 0:1]) + t # (..., t)
     
@@ -62,7 +66,7 @@ def interpolate(q_from, q_to, t):
 
     # omega = arccos(dot)
     linear = dot > 0.9999
-    omegas = torch.acos(dot[~linear]) # (...,)
+    omegas = torch.acos(torch.clamp(dot[~linear], -1.0, 1.0)) # (...,)
     omegas = omegas[..., None] # (..., 1)
     sin_omegas = torch.sin(omegas) # (..., 1)
 
@@ -79,7 +83,7 @@ def interpolate(q_from, q_to, t):
     q_interp = t0[..., None, :] * q_from_[..., :, None] + t1[..., None, :] * q_to_[..., :, None] # (..., 4, t)
     q_interp = F.normalize(q_interp, dim=-2, eps=1e-8) # (..., 4, t)
     
-    return q_interp
+    return q_interp[0] if is_1d else q_interp
 
 def between_vecs(v_from, v_to):
     v_from_ = F.normalize(v_from, dim=-1, eps=1e-8) # (..., 3)
@@ -164,8 +168,8 @@ def to_rotmat(quat):
 def to_ortho6d(quat):
     return rotmat.to_ortho6d(to_rotmat(quat))
 
-def to_xform(quat):
-    return rotmat.to_xform(to_rotmat(quat))
+def to_xform(quat, translation=None):
+    return rotmat.to_xform(to_rotmat(quat), translation=translation)
 
 def to_euler(quat, order, radians=True):
     return rotmat.to_euler(to_rotmat(quat), order, radians=radians)

@@ -3,6 +3,7 @@ import torch
 from . import quat
 
 def to_rotmat(angles, order, radians=True):
+    order = order.lower()
     if not radians:
         angles = torch.deg2rad(angles)
 
@@ -27,6 +28,7 @@ def to_rotmat(angles, order, radians=True):
     return torch.matmul(torch.matmul(Rs[0], Rs[1]), Rs[2])
 
 def to_quat(angles, order, radians=True):
+    order = order.lower()
     if not radians:
         angles = torch.deg2rad(angles)
     

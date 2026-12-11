@@ -1,6 +1,6 @@
 import numpy as np
 
-from . import rotmat, quat, aaxis
+from . import rotmat, quat, aaxis, ortho6d
 
 """
 Operations
@@ -10,7 +10,10 @@ def interpolate(x0, x1, t):
     r1, p1 = x1[..., :3, :3], x1[..., :3, 3]
 
     r = rotmat.interpolate(r0, r1, t)
-    p = p0 + (p1 - p0) * t
+    t_arr = np.array([t], dtype=p0.dtype) if isinstance(t, (int, float)) else np.asarray(t, dtype=p0.dtype)
+    if t_arr.ndim == 0:
+        t_arr = t_arr.reshape(1)
+    p = p0[..., None, :] + (p1 - p0)[..., None, :] * t_arr[..., None]
 
     return rotmat.to_xform(r, translation=p)
 
@@ -64,4 +67,4 @@ def from_aaxis(a, translation=None):
     return aaxis.to_xform(a, translation=translation)
 
 def from_ortho6d(r, translation=None):
-    return rotmat.to_xform(r, translation=translation)
+    return ortho6d.to_xform(r, translation=translation)
