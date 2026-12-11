@@ -59,8 +59,6 @@ class TextureType(Enum):
 """ Texture info """
 class Texture:
     def __init__(self, path=None, texture_id=0):
-        self.texture_loader = TextureLoader()
-
         self.path = path
         self.texture_id = texture_id
     
@@ -73,110 +71,90 @@ class Texture:
 
 """ All textures are loaded in this class """
 class TextureLoader:
-    # Singleton
-    __instance = None
     __texture_map = {}
     __cubemap_texture_map = {}
     __hdr_texture_map = {}
     __irradiance_map = {}
 
-    def __new__(cls):
-        if TextureLoader.__instance is None:
-            TextureLoader.__instance = object.__new__(cls)
-        return TextureLoader.__instance
-    
-    def __init__(self):
-        pass
+    @staticmethod
+    def _get_or_create(cache, key, gen_fn, overwrite=False):
+        if overwrite and key in cache:
+            _delete_texture(cache[key].texture_id)
+            del cache[key]
+        if key not in cache:
+            cache[key] = Texture(key, gen_fn())
+        return cache[key]
 
     @staticmethod
     def create(path, nearest=False):
-        if path in TextureLoader.__texture_map:
-            _delete_texture(TextureLoader.__texture_map[path].texture_id)
-            del TextureLoader.__texture_map[path]
-        
-        texture_id = TextureLoader.generate_texture(path, nearest)
-        texture = Texture(path, texture_id)
-        TextureLoader.__texture_map[path] = texture
-
-        return texture
+        return TextureLoader._get_or_create(
+            TextureLoader.__texture_map,
+            path,
+            lambda: TextureLoader.generate_texture(path, nearest),
+            overwrite=True,
+        )
 
     @staticmethod
     def create_cubemap(dirname):
-        if dirname in TextureLoader.__cubemap_texture_map:
-            _delete_texture(TextureLoader.__cubemap_texture_map[dirname].texture_id)
-            del TextureLoader.__cubemap_texture_map[dirname]
-        
-        texture_id = TextureLoader.generate_cubemap_texture(dirname)
-        texture = Texture(dirname, texture_id)
-        TextureLoader.__cubemap_texture_map[dirname] = texture
-
-        return texture
+        return TextureLoader._get_or_create(
+            TextureLoader.__cubemap_texture_map,
+            dirname,
+            lambda: TextureLoader.generate_cubemap_texture(dirname),
+            overwrite=True,
+        )
     
     @staticmethod
     def create_hdr(path):
-        if path in TextureLoader.__hdr_texture_map:
-            _delete_texture(TextureLoader.__hdr_texture_map[path].texture_id)
-            del TextureLoader.__hdr_texture_map[path]
-        
-        texture_id = TextureLoader.generate_hdr_texture(path)
-        texture = Texture(path, texture_id)
-        TextureLoader.__hdr_texture_map[path] = texture
-
-        return texture
+        return TextureLoader._get_or_create(
+            TextureLoader.__hdr_texture_map,
+            path,
+            lambda: TextureLoader.generate_hdr_texture(path),
+            overwrite=True,
+        )
     
     @staticmethod
     def create_irradiance_map(path, equirect_to_cubemap_shader: core.Shader):
-        if path in TextureLoader.__irradiance_map:
-            _delete_texture(TextureLoader.__irradiance_map[path].texture_id)
-            del TextureLoader.__irradiance_map[path]
-        
-        hdr_texture = TextureLoader.load_hdr(path)
-        texture_id = TextureLoader.generate_irradiance_map(hdr_texture, equirect_to_cubemap_shader)
-        texture = Texture(path, texture_id)
-        TextureLoader.__irradiance_map[path] = texture
-
-        return texture
+        return TextureLoader._get_or_create(
+            TextureLoader.__irradiance_map,
+            path,
+            lambda: TextureLoader.generate_irradiance_map(TextureLoader.load_hdr(path), equirect_to_cubemap_shader),
+            overwrite=True,
+        )
         
     @staticmethod
     def load(path) -> Texture:
-        if path not in TextureLoader.__texture_map:
-            try:
-                texture_id = TextureLoader.generate_texture(path)
-                texture = Texture(path, texture_id)
-                TextureLoader.__texture_map[path] = texture
-            
-            except FileNotFoundError:
-                return Texture()
-            
-        return TextureLoader.__texture_map[path]
+        try:
+            return TextureLoader._get_or_create(
+                TextureLoader.__texture_map,
+                path,
+                lambda: TextureLoader.generate_texture(path),
+            )
+        except FileNotFoundError:
+            return Texture()
     
     @staticmethod
     def load_cubemap(dirname) -> Texture:
-        if dirname not in TextureLoader.__cubemap_texture_map:
-            texture_id = TextureLoader.generate_cubemap_texture(dirname)
-            texture = Texture(dirname, texture_id)
-            TextureLoader.__cubemap_texture_map[dirname] = texture
-
-        return TextureLoader.__cubemap_texture_map[dirname]
+        return TextureLoader._get_or_create(
+            TextureLoader.__cubemap_texture_map,
+            dirname,
+            lambda: TextureLoader.generate_cubemap_texture(dirname),
+        )
     
     @staticmethod
     def load_hdr(path) -> Texture:
-        if path not in TextureLoader.__hdr_texture_map:
-            texture_id = TextureLoader.generate_hdr_texture(path)
-            texture = Texture(path, texture_id)
-            TextureLoader.__hdr_texture_map[path] = texture
-
-        return TextureLoader.__hdr_texture_map[path]
+        return TextureLoader._get_or_create(
+            TextureLoader.__hdr_texture_map,
+            path,
+            lambda: TextureLoader.generate_hdr_texture(path),
+        )
     
     @staticmethod
     def load_irradiance_map(path, equirect_to_cubemap_shader: core.Shader) -> Texture:
-        if path not in TextureLoader.__irradiance_map:
-            hdr_texture = TextureLoader.load_hdr(path)
-            texture_id = TextureLoader.generate_irradiance_map(hdr_texture, equirect_to_cubemap_shader)
-            texture = Texture(path, texture_id)
-            TextureLoader.__irradiance_map[path] = texture
-
-        return TextureLoader.__irradiance_map[path]
+        return TextureLoader._get_or_create(
+            TextureLoader.__irradiance_map,
+            path,
+            lambda: TextureLoader.generate_irradiance_map(TextureLoader.load_hdr(path), equirect_to_cubemap_shader),
+        )
 
     @staticmethod
     def clear():

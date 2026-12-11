@@ -107,60 +107,39 @@ class Render:
         Render.render_mode = mode
 
     @staticmethod
+    def _primitive(key, factory, render_mode):
+        vao = Render.vao_cache.get(key)
+        if vao is None:
+            vao = Render.vao_cache[key] = factory()
+        return RenderOptions(vao, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+
+    @staticmethod
     def cube(render_mode="pbr"):
-        cube = Render.vao_cache.get("cube", None)
-        if cube is None:
-            cube = core.Cube()
-            Render.vao_cache["cube"] = cube
-        return RenderOptions(cube, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive("cube", core.Cube, render_mode)
 
     @staticmethod
     def sphere(radius=0.5, stacks=16, sectors=16, render_mode="pbr"):
-        sphere = Render.vao_cache.get(f"sphere-{radius}-{stacks}-{sectors}", None)
-        if sphere is None:
-            sphere = core.Sphere(radius, stacks, sectors)
-            Render.vao_cache[f"sphere-{radius}-{stacks}-{sectors}"] = sphere
-        return RenderOptions(sphere, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive(f"sphere-{radius}-{stacks}-{sectors}", lambda: core.Sphere(radius, stacks, sectors), render_mode)
     
     @staticmethod
     def cone(radius=0.5, height=1, sectors=16, render_mode="pbr"):
-        cone = Render.vao_cache.get(f"cone-{radius}-{height}-{sectors}", None)
-        if cone is None:
-            cone = core.Cone(radius, height, sectors)
-            Render.vao_cache[f"cone-{radius}-{height}-{sectors}"] = cone
-        return RenderOptions(cone, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive(f"cone-{radius}-{height}-{sectors}", lambda: core.Cone(radius, height, sectors), render_mode)
 
     @staticmethod
     def plane(width=1.0, height=1.0, render_mode="pbr"):
-        plane = Render.vao_cache.get(f"plane-{width}-{height}", None)
-        if plane is None:
-            plane = core.Plane(width, height)
-            Render.vao_cache[f"plane-{width}-{height}"] = plane
-        return RenderOptions(plane, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive(f"plane-{width}-{height}", lambda: core.Plane(width, height), render_mode)
     
     @staticmethod
     def cylinder(radius=0.5, height=1, sectors=16, render_mode="pbr"):
-        cylinder = Render.vao_cache.get(f"cylinder-{radius}-{height}-{sectors}", None)
-        if cylinder is None:
-            cylinder = core.Cylinder(radius, height, sectors)
-            Render.vao_cache[f"cylinder-{radius}-{height}-{sectors}"] = cylinder
-        return RenderOptions(cylinder, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive(f"cylinder-{radius}-{height}-{sectors}", lambda: core.Cylinder(radius, height, sectors), render_mode)
 
     @staticmethod
     def arrow(render_mode="pbr"):
-        arrow = Render.vao_cache.get("arrow", None)
-        if arrow is None:
-            arrow = core.Arrow()
-            Render.vao_cache["arrow"] = arrow
-        return RenderOptions(arrow, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive("arrow", core.Arrow, render_mode)
     
     @staticmethod
     def pyramid(radius=0.5, height=1.0, sectors=4, render_mode="pbr"):
-        pyramid = Render.vao_cache.get(f"pyramid-{radius}-{height}-{sectors}", None)
-        if pyramid is None:
-            pyramid = core.Pyramid(radius, height, sectors)
-            Render.vao_cache[f"pyramid-{radius}-{height}-{sectors}"] = pyramid
-        return RenderOptions(pyramid, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
+        return Render._primitive(f"pyramid-{radius}-{height}-{sectors}", lambda: core.Pyramid(radius, height, sectors), render_mode)
 
     @staticmethod
     def heightmap(heightmap, render_mode="pbr"):
@@ -440,6 +419,8 @@ class Render:
 
         glActiveTexture(GL_TEXTURE0)
         glBindVertexArray(Render.font_texture.vao)
+        glBindBuffer(GL_ARRAY_BUFFER, Render.font_texture.vbo)
+        vertices = np.empty(24, dtype=np.float32)
 
         for c in option._text:
             if c == "\n":
@@ -455,29 +436,28 @@ class Render:
             w = ch.size.x * scale
             h = ch.size.y * scale
 
-            vertices = np.array([
+            vertices[:] = (
                 xpos,     ypos + h,   0.0, 0.0,
                 xpos,     ypos,       0.0, 1.0,
                 xpos + w, ypos,       1.0, 1.0,
 
                 xpos,     ypos + h,   0.0, 0.0,
                 xpos + w, ypos,       1.0, 1.0,
-                xpos + w, ypos + h,   1.0, 0.0
-            ], dtype=np.float32)
+                xpos + w, ypos + h,   1.0, 0.0,
+            )
 
             # render glyph texture
             glBindTexture(GL_TEXTURE_2D, ch.texture_id)
 
             # update content of VBO memory
-            glBindBuffer(GL_ARRAY_BUFFER, Render.font_texture.vbo)
             glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.nbytes, vertices)
-            glBindBuffer(GL_ARRAY_BUFFER, 0)
 
             # render quad
             glDrawArrays(GL_TRIANGLES, 0, 6)
 
             x += (ch.advance >> 6) * scale
         
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
         glBindTexture(GL_TEXTURE_2D, 0)
         glBindVertexArray(0)
 
@@ -625,35 +605,29 @@ class RenderOptions:
             self._scale = scale
         return self
     
-    def albedo(self, color, material_id=0):
+    def _get_material(self, material_id):
         if len(self._materials) == 0:
             self._materials.append(Material())
             material_id = 0
-        
-        if material_id < len(self._materials):
-            self._materials[material_id].albedo = glm.vec3(color)
-            self._materials[material_id].albedo_map.texture_id = 0
+        return self._materials[material_id] if material_id < len(self._materials) else None
 
+    def albedo(self, color, material_id=0):
+        mat = self._get_material(material_id)
+        if mat is not None:
+            mat.albedo = glm.vec3(color)
+            mat.albedo_map.texture_id = 0
         return self
     
     def metallic(self, metallic, material_id=0):
-        if len(self._materials) == 0:
-            self._materials.append(Material())
-            material_id = 0
-        
-        if material_id < len(self._materials):
-            self._materials[material_id].metallic = metallic
-
+        mat = self._get_material(material_id)
+        if mat is not None:
+            mat.metallic = metallic
         return self
     
     def roughness(self, roughness, material_id=0):
-        if len(self._materials) == 0:
-            self._materials.append(Material())
-            material_id = 0
-        
-        if material_id < len(self._materials):
-            self._materials[material_id].roughness = roughness
-
+        mat = self._get_material(material_id)
+        if mat is not None:
+            mat.roughness = roughness
         return self
 
     def material(self, material, material_id=0):
@@ -674,13 +648,9 @@ class RenderOptions:
         return self.albedo(color)
 
     def texture(self, filename, texture_type=TextureType.eALBEDO, material_id=0):
-        if len(self._materials) == 0:
-            self._materials.append(Material())
-            material_id = 0
-        
-        if material_id < len(self._materials):
-            self._materials[material_id].set_texture(TextureLoader.load(filename), texture_type)
-
+        mat = self._get_material(material_id)
+        if mat is not None:
+            mat.set_texture(TextureLoader.load(filename), texture_type)
         return self
     
     def cubemap(self, dirname):
@@ -727,13 +697,9 @@ class RenderOptions:
         return self
     
     def alpha(self, alpha, material_id=0):
-        if len(self._materials) == 0:
-            self._materials.append(Material())
-            material_id = 0
-
-        if material_id < len(self._materials):
-            self._materials[material_id].set_alpha(alpha)
-
+        mat = self._get_material(material_id)
+        if mat is not None:
+            mat.set_alpha(alpha)
         return self
     
     def color_mode(self, color_mode):
@@ -844,38 +810,3 @@ class RenderOptionsVec:
         for i in range(len(self.options)):
             self.options[i].buffer_xforms(model.meshes[i].buffer)
         return self
-
-    # def set_all_positions(self, position):
-    #     for option in self.options:
-    #         option.set_position(position)
-    #     return self
-
-    # def set_all_scales(self, scale):
-    #     for option in self.options:
-    #         option.set_scale(scale)
-    #     return self
-    
-    # def set_all_alphas(self, alpha):
-    #     for option in self.options:
-    #         for material in option.materials:
-    #             material.set_alpha(alpha)
-    #     return self
-    
-    # def set_all_color_modes(self, color_mode):
-    #     for option in self.options:
-    #         option.set_color_mode(color_mode)
-    #     return self
-    
-    # def set_albedo(self, albedo, material_id=0):
-    #     for option in self.options:
-    #         option.set_albedo(albedo, material_id)
-    #     return self
-    
-    # def set_albedo_of(self, albedo, model_id=0):
-    #     self.options[model_id].set_albedo(albedo)
-    #     return self
-    
-    # def set_alpha(self, alpha, material_id=0):
-    #     for option in self.options:
-    #         option.set_alpha(alpha, material_id)
-    #     return self
