@@ -539,16 +539,16 @@ void main()
         floorWeight = 1.0f - tile;
 
         
-        // ----- cell coloring (checkerboard example) -----
-        vec2 gridPos = fPosition.xz * uGridInterval;
-        vec2 cell    = floor(gridPos);
-        float checker = mod(cell.x + cell.y, 2.0);
-        vec3 cellColor = mix(vec3(0.9), vec3(0.2), checker);
+        // // ----- cell coloring (checkerboard example) -----
+        // vec2 gridPos = fPosition.xz * uGridInterval;
+        // vec2 cell    = floor(gridPos);
+        // float checker = mod(cell.x + cell.y, 2.0);
+        // vec3 cellColor = mix(vec3(0.9), vec3(0.2), checker);
 
-        // ----- center cross overlay -----
-        vec3 crossColor = vec3(1.0, 0.0, 0.0); 
-        drawCenterCross(fPosition.xz, color); // crossMask: 0~1
-        // color = mix(color, crossColor, 1.0f);
+        // // ----- center cross overlay -----
+        // vec3 crossColor = vec3(1.0, 0.0, 0.0); 
+        // drawCenterCross(fPosition.xz, color); // crossMask: 0~1
+        // // color = mix(color, crossColor, 1.0f);
     }
     color = (1.0f - floorWeight) * color + floorWeight * (1.0f - 0.95f * shadow) * uGridColor;
     
@@ -556,11 +556,11 @@ void main()
     color = ReinhardToneMapping(color);
     color = ACESFilmicToneMapping(color);
 
-    // fog
-    float D = length(uViewPosition - fPosition);
-    vec3 fogColor = uSkyColor;
-    float fogFactor = 1.0f - min(exp(-D * 0.03f + 1.5f), 1.0f);
-    color = mix(color, fogColor, fogFactor);
+    // // fog
+    // float D = length(uViewPosition - fPosition);
+    // vec3 fogColor = uSkyColor;
+    // float fogFactor = 1.0f - min(exp(-D * 0.03f + 1.5f), 1.0f);
+    // color = mix(color, fogColor, fogFactor);
 
     // final color
     FragColor = vec4(color, alpha);

@@ -129,14 +129,17 @@ class BVH:
 
                 dmatch = line.strip().split(' ')
                 if dmatch:
-                    data_block = np.array(list(map(float, dmatch)), dtype=np.float32)
-                    data_block = data_block[self._valid_channel_idx]
+                    try:
+                        data_block = np.array(list(map(float, dmatch)), dtype=np.float32)
+                        data_block = data_block[self._valid_channel_idx]
 
-                    root_pos = data_block[0:3] * self.scale
-                    joint_rots = data_block[3:].reshape(skeleton.num_joints, 3)
-                    local_quats = n_euler.to_quat(joint_rots, order, radians=False)
-                    self.poses.append(Pose(skeleton, local_quats, root_pos))
-                    i += 1
+                        root_pos = data_block[0:3] * self.scale
+                        joint_rots = data_block[3:].reshape(skeleton.num_joints, 3)
+                        local_quats = n_euler.to_quat(joint_rots, order, radians=False)
+                        self.poses.append(Pose(skeleton, local_quats, root_pos))
+                        i += 1
+                    except:
+                        breakpoint()
 
         # self.poses = self.poses[1::sampling_step]
     

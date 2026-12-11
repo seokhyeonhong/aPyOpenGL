@@ -95,14 +95,15 @@ class Pose:
     
     @root_pos.setter
     def root_pos(self, value):
+        diff = value - self.__root_pos
         self.__root_pos = np.array(value)
-        self.__global_updated = False
+        self.__global_xforms[:, :3, 3] += diff
 
     
     def update_global_xform(self):
         if self.__global_updated:
             return
-        
+        # print(f" > Updating global transformations of pose with skeleton {self.__skeleton.name}...")
         # update global xform
         gq, gp = trf.n_quat.fk(self.__local_quats, self.__root_pos, self.__skeleton)
         gr = trf.n_quat.to_rotmat(gq)

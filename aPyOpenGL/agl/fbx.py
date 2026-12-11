@@ -61,7 +61,7 @@ class Parser:
 
     def _init_mesh_data(self, scale):
         # return pickled mesh data if exists and is newer than fbx file
-        mesh_pkl_path = self.pkl_path("mesh")
+        mesh_pkl_path = self.pkl_path(f"mesh-{scale}")
 
         # TODO: sanity check other than file modification time
         if os.path.exists(mesh_pkl_path) and os.path.getmtime(mesh_pkl_path) > os.path.getmtime(self.path):

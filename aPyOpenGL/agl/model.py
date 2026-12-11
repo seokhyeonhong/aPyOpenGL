@@ -30,6 +30,7 @@ class Model:
     def set_joint_map(self, joint_map: dict[str, str]):
         for mesh in self.meshes:
             mesh.joint_map = joint_map
+            mesh.joint_map_idx = None
 
     def set_pose(self, pose: Pose):
         for mesh in self.meshes:
