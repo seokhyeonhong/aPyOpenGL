@@ -85,14 +85,20 @@ def between_vecs(v_from, v_to):
     v_from_ = F.normalize(v_from, dim=-1, eps=1e-8) # (..., 3)
     v_to_   = F.normalize(v_to,   dim=-1, eps=1e-8) # (..., 3)
 
-    dot = torch.sum(v_from_ * v_to_, dim=-1) # (...,)
+    dot = torch.clamp(torch.sum(v_from_ * v_to_, dim=-1, keepdim=True), -1.0, 1.0) # (..., 1)
     cross = _cross(v_from_, v_to_)
     cross = F.normalize(cross, dim=-1, eps=1e-8) # (..., 3)
-    
-    real = torch.sqrt(0.5 * (1.0 + dot))
-    imag = torch.sqrt(0.5 * (1.0 - dot))[..., None] * cross
 
-    return torch.cat([real[..., None], imag], dim=-1)
+    antiparallel = dot < -1.0 + 1e-6
+    ref_x = torch.tensor([1.0, 0.0, 0.0], dtype=v_from_.dtype, device=v_from_.device)
+    ref_y = torch.tensor([0.0, 1.0, 0.0], dtype=v_from_.dtype, device=v_from_.device)
+    ref = torch.where(torch.abs(v_from_[..., 0:1]) < 0.9, ref_x, ref_y)
+    ortho = F.normalize(_cross(v_from_, ref), dim=-1, eps=1e-8)
+
+    real = torch.where(antiparallel, torch.zeros_like(dot), torch.sqrt(0.5 * (1.0 + dot)))
+    imag = torch.where(antiparallel, ortho, torch.sqrt(0.5 * (1.0 - dot)) * cross)
+
+    return torch.cat([real, imag], dim=-1)
 
 def fk(local_quats, root_pos, skeleton):
     """

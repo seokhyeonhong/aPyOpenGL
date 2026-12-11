@@ -78,14 +78,23 @@ def between_vecs(v_from, v_to):
     v_from_ = v_from / (np.linalg.norm(v_from, axis=-1, keepdims=True) + 1e-8) # (..., 3)
     v_to_   = v_to / (np.linalg.norm(v_to,   axis=-1, keepdims=True) + 1e-8)   # (..., 3)
 
-    dot = np.sum(v_from_ * v_to_, axis=-1) # (...,)
+    dot = np.clip(np.sum(v_from_ * v_to_, axis=-1, keepdims=True), -1.0, 1.0).astype(v_from_.dtype, copy=False) # (..., 1)
     cross = np.cross(v_from_, v_to_)
     cross = cross / (np.linalg.norm(cross, axis=-1, keepdims=True) + 1e-8) # (..., 3)
-    
-    real = np.sqrt((1.0 + dot) * 0.5) # (...,)
-    imag = np.sqrt((1.0 - dot) * 0.5)[..., None] * cross
-    
-    return np.concatenate([real[..., None], imag], axis=-1)
+
+    antiparallel = dot < -1.0 + 1e-6
+    ref = np.where(
+        np.abs(v_from_[..., 0:1]) < 0.9,
+        np.array([1.0, 0.0, 0.0], dtype=v_from_.dtype),
+        np.array([0.0, 1.0, 0.0], dtype=v_from_.dtype),
+    )
+    ortho = np.cross(v_from_, ref)
+    ortho = ortho / (np.linalg.norm(ortho, axis=-1, keepdims=True) + 1e-8)
+
+    real = np.where(antiparallel, np.zeros_like(dot), np.sqrt((1.0 + dot) * 0.5)) # (..., 1)
+    imag = np.where(antiparallel, ortho, np.sqrt((1.0 - dot) * 0.5) * cross)      # (..., 3)
+
+    return np.concatenate([real, imag], axis=-1)
 
 def fk(local_quats, root_pos, skeleton):
     """
