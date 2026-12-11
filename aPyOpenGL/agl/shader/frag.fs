@@ -99,9 +99,8 @@ float Shadow(vec4 fragPosLightSpace, vec3 lightDir, sampler2D shadowMap)
         return 0.0f;
     }
 
-    float closestDepth = texture(shadowMap, projCoords.xy).r;
     float currentDepth = projCoords.z;
-    float bias = max(0.001f * (1.0f - dot(fNormal, lightDir)), 0.0001f);
+    float bias = max(0.001f * (1.0f - dot(normalize(fNormal), lightDir)), 0.0001f);
 
     // if current depth from camera is greater than that of the light source,
     // then the fragment is in shadow
@@ -142,7 +141,7 @@ vec3 BlinnPhong(vec3 albedo, vec3 N, vec3 V, vec3 L, Light light, Material mater
     // specular
     // vec3 R = reflect(-L, N); // for phong shading, use R instead of H
     vec3 H = normalize(L + V); // for blinn-phong shading, use H instead of R
-    vec3 specular = pow(max(dot(V, H), 0.0f), material.shininess) * material.specular * light.color;
+    vec3 specular = pow(max(dot(N, H), 0.0f), material.shininess) * material.specular * light.color;
     
     // attenuation
     float atten = GetAttenuation(light);
@@ -185,7 +184,6 @@ float FilteredGrid(vec2 p)
     // larger the _N, thinner the line
     float _N = 200.0f / uGridWidth;
     vec2 w = max(abs(dFdx(p)), abs(dFdy(p))) + 0.001f;
-    w *= uGridInterval;
 
     vec2 a = p + 0.5f * w;
     vec2 b = p - 0.5f * w;
@@ -485,8 +483,12 @@ void main()
     }
 
     // shadow
-    vec3 lightVec = uLight[0].vector.w == 1.0f ? normalize(uLight[0].vector.xyz - fPosition) : normalize(-uLight[0].vector.xyz);
-    float shadow = Shadow(fPosLightSpace, lightVec, uShadowMap);
+    float shadow = 0.0f;
+    if (uLightNum > 0 && (!uColorMode || uIsFloor))
+    {
+        vec3 lightVec = uLight[0].vector.w == 1.0f ? normalize(uLight[0].vector.xyz - fPosition) : normalize(-uLight[0].vector.xyz);
+        shadow = Shadow(fPosLightSpace, lightVec, uShadowMap);
+    }
 
     // --------------------------------------------
     // rendering
@@ -508,7 +510,7 @@ void main()
         vec3 kD = vec3(1.0f) - kS;
         kD *= 1.0f - metallic;
 
-        vec3 irradiance = texture(uIrradianceMap, N).rgb;
+        vec3 irradiance = texture(uIrradianceMap, N).rgb * uIrradianceMapIntensity;
         vec3 diffuse = irradiance * albedo;
         vec3 ambient = (kD * diffuse) * ao;
 
@@ -520,7 +522,6 @@ void main()
         for (int i = 0; i < uLightNum; ++i)
         {
             vec3 L = uLight[i].vector.w == 1.0f ? normalize(uLight[i].vector.xyz - fPosition) : normalize(-uLight[i].vector.xyz);
-            vec3 H = normalize(V + L);
 
             Lo += BlinnPhong(albedo, N, V, L, uLight[i], uMaterial[fMaterialID]);
         }
@@ -556,11 +557,11 @@ void main()
     color = ReinhardToneMapping(color);
     color = ACESFilmicToneMapping(color);
 
-    // // fog
-    // float D = length(uViewPosition - fPosition);
-    // vec3 fogColor = uSkyColor;
-    // float fogFactor = 1.0f - min(exp(-D * 0.03f + 1.5f), 1.0f);
-    // color = mix(color, fogColor, fogFactor);
+    // fog
+    float D = length(uViewPosition - fPosition);
+    vec3 fogColor = uSkyColor;
+    float fogFactor = 1.0f - min(exp(-D * 0.03f + 1.5f), 1.0f);
+    color = mix(color, fogColor, fogFactor);
 
     // final color
     FragColor = vec4(color, alpha);
