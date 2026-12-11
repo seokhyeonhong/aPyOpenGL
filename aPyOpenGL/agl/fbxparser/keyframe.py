@@ -19,9 +19,9 @@ class Keyframe:
         self.type  = type
 
 class NodeKeyframes:
-    def __init__(self, name, euler_order=glm.ivec3(0), euler=None, pos=None, scale=None):
+    def __init__(self, name, euler_order=None, euler=None, pos=None, scale=None):
         self.name        = name
-        self.euler_order = euler_order
+        self.euler_order = glm.ivec3(0) if euler_order is None else euler_order
         self.euler       = [[], [], []] if euler is None else euler # in degrees
         self.pos         = [[], [], []] if pos is None else pos
         self.scale       = [[], [], []] if scale is None else scale
@@ -34,58 +34,38 @@ class SceneKeyframes:
         self.end_frame      = end_frame
         self.fps            = fps
 
-def search_key(frames: list[Keyframe], target_frame, iter_idx, upper_checked):
-    """
-    Returns the index of the maximum frame that is less than or equal to the target frame.
-    """
-    if iter_idx >= len(frames):
-        return len(frames) - 1
-    if iter_idx < 0:
-        return 0
-    
-    iter_frame = frames[iter_idx].frame
-    if iter_frame == target_frame:
-        return iter_idx
-    elif iter_frame > target_frame:
-        return search_key(frames, target_frame, iter_idx - 1, True)
+def _interp_channel(keys, frame_idx_arr):
+    if isinstance(keys, tuple):
+        xp, fp = keys
+    elif keys:
+        xp = np.array([k.frame for k in keys], dtype=np.float64)
+        fp = np.array([k.value for k in keys], dtype=np.float64)
     else:
-        if upper_checked:
-            return iter_idx
-        else:
-            return search_key(frames, target_frame, iter_idx + 1, False)
+        return None
 
-def interpolate_linear(val0, val1, frame, frame0, frame1):
-    if frame0 == frame1:
-        return val0
-    elif frame > frame1:
-        return val1
-    elif frame < frame0:
-        return val0
-    
-    w0 = (frame1 - frame) / (frame1 - frame0)
-    return w0 * val0 + (1.0 - w0) * val1
+    if len(xp) == 0:
+        return None
+
+    vals = np.interp(frame_idx_arr, xp, fp)
+    left = np.searchsorted(xp, frame_idx_arr, side="left")
+    exact = (left < len(xp)) & (xp[np.minimum(left, len(xp) - 1)] == frame_idx_arr)
+    vals[exact] = fp[left[exact]]
+    return vals
 
 def _resample_by_keyframes(keyframes: list[Keyframe], frame_idx: list[int]):
-    if len(keyframes) == 0:
+    if not keyframes:
         return []
-    
-    new_keys = []
-    lower_idx, max_idx = 0, len(keyframes) - 1
 
-    for i in range(len(frame_idx)):
-        fi = frame_idx[i]
-        lower_idx = search_key(keyframes, fi, lower_idx, False)
-        upper_idx = min(lower_idx + 1, max_idx)
+    xp = np.array([k.frame for k in keyframes], dtype=np.float64)
+    fp = np.array([k.value for k in keyframes], dtype=np.float64)
+    frame_idx_arr = np.asarray(frame_idx, dtype=np.float64)
+    vals = _interp_channel((xp, fp), frame_idx_arr)
+    lower_indices = np.clip(np.searchsorted(xp, frame_idx_arr, side="right") - 1, 0, len(xp) - 1)
 
-        # TODO: support other interpolation types
-        # if keyframes[lower_idx].type == KeyInterpType.eLINEAR:
-        interp_val = interpolate_linear(keyframes[lower_idx].value, keyframes[upper_idx].value, fi, keyframes[lower_idx].frame, keyframes[upper_idx].frame)
-        # else:
-        #     raise ValueError(f"Unsupported interpolation type {keyframes[lower_idx].type}. Interpolation type must be linear, and other types are not supported yet.")
-        new_kf = Keyframe(value=interp_val, frame=fi, type=keyframes[lower_idx].type)
-        new_keys.append(new_kf)
-
-    return new_keys
+    return [
+        Keyframe(value=float(vals[i]), frame=frame_idx[i], type=keyframes[int(lower_indices[i])].type)
+        for i in range(len(frame_idx))
+    ]
 
 def _resample_by_node_keyframes(original: NodeKeyframes, frame_idx: list[int]):
     resampled = NodeKeyframes(original.name, euler_order=original.euler_order)
@@ -169,31 +149,52 @@ def get_positions_from_resampled(name: str, scene: SceneKeyframes, nof):
             idx = i
             break
     
-    positions = []
     if idx == -1:
         print(f"Warning: node {name} not found in the scene.")
-        return positions
+        return []
     
     node = scene.node_keyframes[idx]
-
-    xs = get_values(node.pos[0], nof)
-    ys = get_values(node.pos[1], nof)
-    zs = get_values(node.pos[2], nof)
-
     nof = scene.end_frame - scene.start_frame + 1
+    return np.stack([get_values(node.pos[i], nof) for i in range(3)], axis=-1)
 
-    if not (len(xs) == 0 or len(xs) == nof):
-        raise ValueError(f"Number of keyframes ({len(xs)}) must be equal to the number of frames ({nof}).")
-    if not (len(ys) == 0 or len(ys) == nof):
-        raise ValueError(f"Number of keyframes ({len(ys)}) must be equal to the number of frames ({nof}).")
-    if not (len(zs) == 0 or len(zs) == nof):
-        raise ValueError(f"Number of keyframes ({len(zs)}) must be equal to the number of frames ({nof}).")
-    
-    for i in range(nof):
-        px = xs[i] if len(xs) > 0 else 0.0
-        py = ys[i] if len(ys) > 0 else 0.0
-        pz = zs[i] if len(zs) > 0 else 0.0
-        positions.append(np.array([px, py, pz], dtype=np.float32))
+def resample_motion_from_scene(names: list[str], scene: SceneKeyframes, frame_idx):
+    name_to_node = {nk.name: nk for nk in scene.node_keyframes}
+    frame_idx_arr = np.asarray(frame_idx, dtype=np.float64)
+    nof = len(frame_idx_arr)
+    to_rad = np.pi / 180.0
+    xyz = ("x", "y", "z")
 
-    positions = np.stack(positions, axis=0)
-    return positions
+    resampled_rotations = []
+    for name in names:
+        node = name_to_node.get(name)
+        if node is None:
+            print(f"Warning: node {name} not found in the scene.")
+            rotations = np.tile(n_quat.identity(), (nof, 1))
+        else:
+            order = node.euler_order
+            channels = []
+            for c in (order.z, order.y, order.x):
+                vals = _interp_channel(node.euler[c], frame_idx_arr)
+                channels.append(np.zeros(nof, dtype=np.float32) if vals is None else (vals * to_rad).astype(np.float32))
+            E = np.stack(channels, axis=1)
+            order_str = xyz[order.z] + xyz[order.y] + xyz[order.x]
+            rotations = n_quat.from_euler(E, order_str, radians=True)
+        resampled_rotations.append(rotations)
+
+    if not names:
+        return np.zeros((nof, 0, 4), dtype=np.float32), np.zeros((nof, 3), dtype=np.float32)
+
+    rotations_all = np.stack(resampled_rotations, axis=1)
+
+    root_node = name_to_node.get(names[0])
+    if root_node is None:
+        print(f"Warning: node {names[0]} not found in the scene.")
+        positions = np.zeros((nof, 3), dtype=np.float32)
+    else:
+        pos_channels = []
+        for c in range(3):
+            vals = _interp_channel(root_node.pos[c], frame_idx_arr)
+            pos_channels.append(np.zeros(nof, dtype=np.float32) if vals is None else vals.astype(np.float32))
+        positions = np.stack(pos_channels, axis=-1)
+
+    return rotations_all, positions

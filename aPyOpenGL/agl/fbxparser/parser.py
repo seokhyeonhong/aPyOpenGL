@@ -6,7 +6,6 @@ from .animation import get_scene_animation
 
 FbxNode      = fbx.FbxNode
 FbxAnimStack = fbx.FbxAnimStack
-FbxAnimLayer = fbx.FbxAnimLayer
 FbxCriteria  = fbx.FbxCriteria
 
 class FBXParser:
@@ -35,8 +34,7 @@ class FBXParser:
 
         # time setting with fps
         time_settings = self.scene.GetGlobalSettings()
-        time_mode = time_settings.GetTimeMode()
-        time_settings.SetTimeMode(eval(f"fbx.FbxTime.eFrames{int(self.fps)}"))
+        time_settings.SetTimeMode(getattr(fbx.FbxTime, f"eFrames{int(self.fps)}"))
 
         # triangulate
         fbx.FbxGeometryConverter(self.manager).Triangulate(self.scene, True)
@@ -85,8 +83,6 @@ class FBXParser:
         # idem for quaternions
         node.SetQuaternionInterpolation(FbxNode.eDestinationPivot, node.GetQuaternionInterpolation(FbxNode.eSourcePivot))
 
-        node.ConvertPivotAnimationRecursive(None, FbxNode.eDestinationPivot, self.fps, True)
-
         for i in range(node.GetChildCount()):
             self.bake_node(node.GetChild(i))
 
@@ -103,13 +99,21 @@ class FBXParser:
         for i in range(node.GetChildCount()):
             self.check_same_name(node.GetChild(i), counter)
     
-    def get_scene_keyframes(self, scale):
+    def get_scene_keyframes(self, scale, target_names=None, root_name=None, read_scale=True, raw=False):
         keyframes = []
         criteria = FbxCriteria.ObjectType(FbxAnimStack.ClassId)
         for i in tqdm(range(self.scene.GetSrcObjectCount(criteria)), desc="FBX anim stacks"):
             anim_stack = self.scene.GetSrcObject(criteria, i)
             
-            scene_kf = get_scene_animation(anim_stack, self.scene.GetRootNode(), scale)
+            scene_kf = get_scene_animation(
+                anim_stack,
+                self.scene.GetRootNode(),
+                scale,
+                target_names=target_names,
+                root_name=root_name,
+                read_scale=read_scale,
+                raw=raw,
+            )
             keyframes.append(scene_kf)
         return keyframes
     

@@ -7,6 +7,7 @@ except ImportError:
 
 import os
 import pickle
+import numpy as np
 from tqdm import tqdm
 
 from . import core
@@ -24,17 +25,11 @@ FBX_PROPERTY_NAMES = {
     "TransparentColor":  TextureType.eDIFFUSE,
 }
 
-def _get_resampled_scene(scene_and_frame_idx):
-    scene, frame_idx = scene_and_frame_idx
-    return fbxparser.keyframe.resample(scene, frame_idx)
-
-def _parse_motion(scene_and_frame_idx, names):
-    scene, frame_idx = scene_and_frame_idx
-    
-    rotations = fbxparser.keyframe.get_rotations_from_resampled(names, scene, len(frame_idx))
-    positions = fbxparser.keyframe.get_positions_from_resampled(names[0], scene, len(frame_idx))
-
-    return rotations, positions
+def _build_skeleton(joints) -> Skeleton:
+    skeleton = Skeleton()
+    for joint in joints:
+        skeleton.add_joint(joint.name, pre_quat=joint.pre_quat, local_pos=joint.local_T, parent_idx=joint.parent_idx)
+    return skeleton
 
 class Parser:
     def __init__(self, path, scale, save):
@@ -47,10 +42,14 @@ class Parser:
     
     def pkl_path(self, pkl_type):
         dir_path = os.path.dirname(self.path)
-        filename = os.path.basename(self.path).split(".")[0]
-        save_dir = os.path.join(dir_path, "aPyOpenGL-pkl")
-        os.makedirs(save_dir, exist_ok=True)
-        return os.path.join(save_dir, f"{filename}_{pkl_type}.pkl")
+        filename = os.path.splitext(os.path.basename(self.path))[0]
+        return os.path.join(dir_path, "aPyOpenGL-pkl", f"{filename}_{pkl_type}.pkl")
+
+    def _save_pkl(self, path, data):
+        if self.save and len(data) > 0:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                pickle.dump(data, f, pickle.HIGHEST_PROTOCOL)
     
     def _init_character_data(self, scale):
         self.char_data = fbxparser.CharacterData()
@@ -75,8 +74,7 @@ class Parser:
         self._load_mesh_recursive(root, mesh_nodes)
         
         self.mesh_data = []
-        for i in range(len(mesh_nodes)):
-            node = mesh_nodes[i]
+        for node in mesh_nodes:
             fbx_mesh_ = node.GetMesh()
 
             # read materials and textures
@@ -84,17 +82,17 @@ class Parser:
             materials = fbxparser.get_materials(fbx_mesh_)
             material_connection = fbxparser.get_polygon_material_connection(fbx_mesh_)
 
-            for i in range(len(textures)):
+            for tex_idx, tex in enumerate(textures):
                 texture_set = False
-                for j in range(len(materials)):
-                    if textures[i].connected_material == materials[j].material_id:
-                        materials[j].texture_ids.append(i)
+                for mat in materials:
+                    if tex.connected_material == mat.material_id:
+                        mat.texture_ids.append(tex_idx)
                         texture_set = True
                         break
                 
                 if not texture_set:
-                    print(f"Texture is NOT used {textures[i].filename}")
-                textures[i].is_used = texture_set
+                    print(f"Texture is NOT used {tex.filename}")
+                tex.is_used = texture_set
 
             mesh_data = fbxparser.get_mesh_data(fbx_mesh_, scale)
             mesh_data.textures = textures
@@ -112,9 +110,7 @@ class Parser:
             self.mesh_data.append(mesh_data)
         
         # save mesh data only when mesh_data exists
-        if len(self.mesh_data) > 0:
-            with open(mesh_pkl_path, "wb") as f:
-                pickle.dump(self.mesh_data, f, pickle.HIGHEST_PROTOCOL)
+        self._save_pkl(mesh_pkl_path, self.mesh_data)
     
     def _load_mesh_recursive(self, node, mesh_nodes):
         for i in range(node.GetNodeAttributeCount()):
@@ -127,57 +123,39 @@ class Parser:
     
     def motions(self, joints: list[fbxparser.JointData]):
         # return pickled motion if exists and is newer than fbx file
-        motion_pkl_path = self.pkl_path("motion")
+        motion_pkl_path = self.pkl_path(f"motion-{self.scale}")
 
         # TODO: sanity check other than file modification time
         if os.path.exists(motion_pkl_path) and os.path.getmtime(motion_pkl_path) > os.path.getmtime(self.path):
             with open(motion_pkl_path, "rb") as f:
                 return pickle.load(f)
         
-        # create skeleton
-        skeleton = Skeleton()
-        for joint in joints:
-            skeleton.add_joint(joint.name, pre_quat=joint.pre_quat, local_pos=joint.local_T, parent_idx=joint.parent_idx)
-
-        # get keyframes
-        scenes = self.parser.get_scene_keyframes(self.scale)
+        skeleton = _build_skeleton(joints)
         names = [joint.name for joint in joints]
 
-        # resample
-        frame_set = []
-        for scene in tqdm(scenes, desc="Resampling"):
-            frame_idx = [i for i in range(scene.start_frame, scene.end_frame + 1)]
-            frame_set.append(frame_idx)
+        # get raw keyframes for only skeleton joints (and translation only for root)
+        scenes = self.parser.get_scene_keyframes(
+            self.scale,
+            target_names=set(names),
+            root_name=names[0] if names else None,
+            read_scale=False,
+            raw=True,
+        )
 
-        # resampled_scenes = util.run_parallel_sync(_get_resampled_scene, zip(scenes, frame_set), desc="Resampling scenes")
-        resampled_scenes = []
-        for i in tqdm(range(len(scenes)), desc="Resampling scenes"):
-            resampled_scenes.append(_get_resampled_scene((scenes[i], frame_set[i])))
-
-        # parse
-        # rotations_and_positions = util.run_parallel_sync(_parse_motion, zip(resampled_scenes, frame_set), names=names, desc="Parsing motions")
-        rotations_and_positions = []
-        for i in tqdm(range(len(resampled_scenes)), desc="Parsing motions"):
-            rotations_and_positions.append(_parse_motion((resampled_scenes[i], frame_set[i]), names=names))
-
-        # create motion
+        fps = self.parser.get_scene_fps()
         motion_set = []
-        for rot, pos in rotations_and_positions:
-            poses = []
-            for i in range(len(rot)):
-                poses.append(Pose(skeleton, local_quats=rot[i], root_pos=pos[i]))
-            
-            motion = Motion(poses, fps=self.parser.get_scene_fps(), name=self.parser.filepath)
-            motion_set.append(motion)
-        
-        if len(motion_set) > 0:
-            with open(motion_pkl_path, "wb") as f:
-                pickle.dump(motion_set, f, pickle.HIGHEST_PROTOCOL)
+        for scene in tqdm(scenes, desc="Parsing motions"):
+            frame_idx = np.arange(scene.start_frame, scene.end_frame + 1, dtype=np.float64)
+            rot, pos = fbxparser.keyframe.resample_motion_from_scene(names, scene, frame_idx)
+            poses = [Pose(skeleton, local_quats=rot[i], root_pos=pos[i]) for i in range(len(rot))]
+            motion_set.append(Motion(poses, fps=fps, name=self.parser.filepath))
+
+        self._save_pkl(motion_pkl_path, motion_set)
         return motion_set
 
 class FBX:
     def __init__(self, filename, scale=0.01, save=True):
-        self.filename = os.path.basename(filename).split(".")[0]
+        self.filename = os.path.splitext(os.path.basename(filename))[0]
         self.parser = Parser(filename, scale, save)
         self.scale = scale
 
@@ -233,6 +211,8 @@ class FBX:
             # set vertex material connection
             for i in range(len(data.polygon_material_connection)):
                 material_id = data.polygon_material_connection[i]
+                if material_id not in id_to_material_idx:
+                    continue
                 material_id = id_to_material_idx[material_id]
 
                 idx0 = data.indices[i * 3 + 0]
@@ -251,13 +231,7 @@ class FBX:
         return results
     
     def skeleton(self) -> Skeleton:
-        skeleton = Skeleton()
-        char_data = self.parser.char_data
-        joints = char_data.joint_data
-        for joint in joints:
-            skeleton.add_joint(joint.name, pre_quat=joint.pre_quat, local_pos=joint.local_T, parent_idx=joint.parent_idx)
-
-        return skeleton
+        return _build_skeleton(self.parser.char_data.joint_data)
 
     def model(self) -> Model:
         meshes   = self.meshes_and_materials()
