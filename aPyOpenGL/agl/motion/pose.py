@@ -9,21 +9,13 @@ from aPyOpenGL import transforms as trf
 
 
 def _global_xforms_to_skeleton_xforms(global_xforms, parent_idx):
-    noj = global_xforms.shape[0]
-
-    skeleton_xforms = np.stack([np.identity(4, dtype=np.float32) for _ in range(noj - 1)], axis=0)
-    for i in range(1, noj):
-        parent_pos = global_xforms[parent_idx[i], :3, 3]
-        
-        target_dir = global_xforms[i, :3, 3] - parent_pos
-        target_dir = target_dir / (np.linalg.norm(target_dir, axis=-1, keepdims=True) + 1e-8)
-
-        quat = trf.n_quat.between_vecs(np.array([0, 1, 0], dtype=np.float32), target_dir)
-
-        skeleton_xforms[i-1, :3, :3] = trf.n_quat.to_rotmat(quat)
-        skeleton_xforms[i-1, :3,  3] = (parent_pos + global_xforms[i, :3, 3]) / 2
-
-    return skeleton_xforms
+    positions = global_xforms[..., :3, 3]
+    child_pos = positions[..., 1:, :]
+    parent_pos = np.take(positions, np.asarray(parent_idx[1:], dtype=np.intp), axis=-2)
+    target_dir = child_pos - parent_pos
+    target_dir = target_dir / (np.linalg.norm(target_dir, axis=-1, keepdims=True) + 1e-8)
+    quats = trf.n_quat.between_vecs(np.array([0, 1, 0], dtype=np.float32), target_dir)
+    return trf.n_quat.to_xform(quats, translation=(parent_pos + child_pos) * 0.5)
         
 
 class Pose:
@@ -61,6 +53,10 @@ class Pose:
     @property
     def skeleton(self):
         return deepcopy(self.__skeleton)
+
+    @property
+    def _skeleton(self):
+        return self.__skeleton
     
     
     @property
@@ -78,6 +74,12 @@ class Pose:
         if not self.__global_updated:
             self.update_global_xform()
         return self.__global_xforms.copy()
+
+    @property
+    def _global_xforms(self):
+        if not self.__global_updated:
+            self.update_global_xform()
+        return self.__global_xforms
     
 
     @property
@@ -85,19 +87,28 @@ class Pose:
         if not self.__global_updated:
             self.update_global_xform()
         return self.__skeleton_xforms.copy()
+
+    @property
+    def _skeleton_xforms(self):
+        if not self.__global_updated:
+            self.update_global_xform()
+        return self.__skeleton_xforms
     
     
     @local_quats.setter
     def local_quats(self, value):
-        self.__local_quats = np.array(value)
+        self.__local_quats = np.array(value, dtype=np.float32)
         self.__global_updated = False
 
     
     @root_pos.setter
     def root_pos(self, value):
-        diff = value - self.__root_pos
-        self.__root_pos = np.array(value)
-        self.__global_xforms[:, :3, 3] += diff
+        new_root_pos = np.array(value, dtype=np.float32)
+        diff = new_root_pos - self.__root_pos
+        self.__root_pos = new_root_pos
+        if self.__global_updated:
+            self.__global_xforms[:, :3, 3] += diff
+            self.__skeleton_xforms[:, :3, 3] += diff
 
     
     def update_global_xform(self):
@@ -106,12 +117,7 @@ class Pose:
         # print(f" > Updating global transformations of pose with skeleton {self.__skeleton.name}...")
         # update global xform
         gq, gp = trf.n_quat.fk(self.__local_quats, self.__root_pos, self.__skeleton)
-        gr = trf.n_quat.to_rotmat(gq)
-        gx = np.stack([np.identity(4, dtype=np.float32) for _ in range(self.__skeleton.num_joints)], axis=0)
-        gx[:, :3, :3] = gr
-        gx[:, :3,  3] = gp
-
-        self.__global_xforms = gx
+        self.__global_xforms = trf.n_quat.to_xform(gq, translation=gp)
 
         # update skeleton xform
         self.__skeleton_xforms = _global_xforms_to_skeleton_xforms(self.__global_xforms, self.__skeleton.parent_idx)
@@ -128,6 +134,7 @@ class Pose:
     def remove_joint_by_name(self, joint_name):
         joint_indices = self.__skeleton.remove_joint_by_name(joint_name)
         self.__local_quats = np.delete(self.__local_quats, joint_indices, axis=0)
+        self.__global_updated = False
 
     
     def mirror(self, pair_indices, sym_axis=None):
@@ -154,7 +161,7 @@ class Pose:
 
     @classmethod
     def from_torch(cls, skeleton, local_quats, root_pos):
-        return cls(skeleton, local_quats.cpu().numpy(), root_pos.cpu().numpy())
+        return cls(skeleton, local_quats.detach().cpu().numpy(), root_pos.detach().cpu().numpy())
 
     # """ IK functions """
     # def two_bone_ik(self, base_idx, effector_idx, target_p, eps=1e-8, facing="forward"):

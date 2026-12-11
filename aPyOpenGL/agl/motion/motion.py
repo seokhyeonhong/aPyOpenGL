@@ -1,31 +1,10 @@
 from __future__ import annotations
 import numpy as np
-import copy
-import os
 
-from .pose import Pose
+from .pose import Pose, _global_xforms_to_skeleton_xforms
 
 from aPyOpenGL.transforms import n_quat
 
-
-def _global_xforms_to_skeleton_xforms(global_xforms, parent_idx):
-    nof, noj = global_xforms.shape[:2]
-
-    skeleton_xforms = np.stack([np.identity(4, dtype=np.float32) for _ in range(noj - 1)], axis=0)
-    skeleton_xforms = np.stack([skeleton_xforms for _ in range(nof)], axis=0)
-
-    for i in range(1, noj):
-        parent_pos = global_xforms[:, parent_idx[i], :3, 3]
-        
-        target_dir = global_xforms[:, i, :3, 3] - parent_pos
-        target_dir = target_dir / (np.linalg.norm(target_dir, axis=-1, keepdims=True) + 1e-8)
-
-        quat = n_quat.between_vecs(np.array([0, 1, 0], dtype=np.float32), target_dir)
-
-        skeleton_xforms[:, i-1, :3, :3] = n_quat.to_rotmat(quat)
-        skeleton_xforms[:, i-1, :3,  3] = (parent_pos + global_xforms[:, i, :3, 3]) / 2
-
-    return skeleton_xforms
 
 class Motion:
     """
@@ -77,10 +56,15 @@ class Motion:
     
     
     def remove_joint_by_name(self, joint_name):
-        remove_indices = self.skeleton.remove_joint_by_name(joint_name)
+        seen_skels = {}
         for pose in self.__poses:
-            pose.skeleton = self.skeleton
-            pose.local_quats = np.delete(pose.local_quats, remove_indices, axis=0)
+            skel = pose._skeleton
+            skel_id = id(skel)
+            if skel_id not in seen_skels:
+                seen_skels[skel_id] = skel.remove_joint_by_name(joint_name)
+            pose.local_quats = np.delete(pose.local_quats, seen_skels[skel_id], axis=0)
+        if self.__poses:
+            self.update_global_xform()
 
 
     def export_as_bvh(self, filename, rot_order="XYZ"):
@@ -91,16 +75,15 @@ class Motion:
         local_quats = np.stack([pose.local_quats for pose in self.__poses], axis=0) # (T, J, 4)
         root_pos = np.stack([pose.root_pos for pose in self.__poses], axis=0) # (T, 3)
 
+        skel = self.__poses[0]._skeleton
+        parents = skel.parent_idx
+
         # fk
-        gq, gp = n_quat.fk(local_quats, root_pos, self.skeleton)
-        gr = n_quat.to_rotmat(gq)
-        gx = np.stack([np.identity(4, dtype=np.float32) for _ in range(self.skeleton.num_joints)], axis=0)
-        gx = np.stack([gx for _ in range(len(self.__poses))], axis=0)
-        gx[..., :3, :3] = gr
-        gx[..., :3,  3] = gp
+        gq, gp = n_quat.fk(local_quats, root_pos, skel)
+        gx = n_quat.to_xform(gq, translation=gp)
 
         # skeleton xforms
-        sx = _global_xforms_to_skeleton_xforms(gx, self.skeleton.parent_idx)
+        sx = _global_xforms_to_skeleton_xforms(gx, parents)
 
         for i in range(len(self.__poses)):
             self.__poses[i].set_global_xform(gx[i], sx[i])
@@ -132,7 +115,7 @@ class Motion:
             t = t_start
 
             for i in range(num_frames):
-                if verbose and i % self.fpsjoint.local_pos == 0:
+                if verbose and i % self.fps == 0:
                     print(
                         "\r >  >  >  >  %d/%d processed (%d FPS)"
                         % (i + 1, num_frames, self.fps),
@@ -154,7 +137,6 @@ class Motion:
                         "\r >  >  >  >  %d/%d processed (%d FPS)"
                         % (i + 1, num_frames, self.fps)
                     )
-            f.close()
 
     def _write_hierarchy(self, file, skeleton, joint_idx, scale=1.0, rot_order="XYZ", tab=""):
         def rot_order_to_str(order):
@@ -216,9 +198,11 @@ class Motion:
         # swap joint indices
         local_quats = local_quats[:, pair_indices]
 
+        mirrored_skel = self.skeleton
+
         # mirror by symmetry axis
         if sym_axis is None:
-            sym_axis = self.skeleton.find_symmetry_axis(pair_indices)
+            sym_axis = mirrored_skel.find_symmetry_axis(pair_indices)
         else:
             assert sym_axis in ["x", "y", "z"], f"Invalid axis {sym_axis} for symmetry axis, must be one of ['x', 'y', 'z']"
 
@@ -226,7 +210,8 @@ class Motion:
         local_quats[:, :, (0, idx+1)] *= -1
         root_pos[:, idx] *= -1
 
-        mirrored_poses = []
-        for i in range(len(self.__poses)):
-            mirrored_poses.append(Pose(self.skeleton, local_quats[i], root_pos[i]))
+        mirrored_poses = [
+            Pose(mirrored_skel, local_quats[i], root_pos[i])
+            for i in range(len(self.__poses))
+        ]
         return Motion(mirrored_poses, self.fps, str(self.__name) + "_mirrored")
