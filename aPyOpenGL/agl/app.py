@@ -6,14 +6,11 @@ import os
 import datetime
 import cv2
 import numpy as np
-import glm
 import time
 
-from .motion import Motion
 from .camera import Camera
-from .light  import Light, DirectionalLight, PointLight
+from .light  import DirectionalLight
 from .render import Render
-from .model  import Model
 from .ui     import UI
 from .const  import MAX_LIGHT_NUM
 
@@ -21,14 +18,14 @@ from .const  import MAX_LIGHT_NUM
 class App:
     def __init__(
         self,
-        camera = Camera(),
-        lights = [DirectionalLight() for _ in range(4)],
+        camera = None,
+        lights = None,
         fps = 30,
         show_window = True
     ):
         # render settings
-        self.camera = camera
-        self.lights = lights
+        self.camera = Camera() if camera is None else camera
+        self.lights = [DirectionalLight() for _ in range(4)] if lights is None else lights
         if len(self.lights) > MAX_LIGHT_NUM:
             self.lights = self.lights[:MAX_LIGHT_NUM]
             print(f"Warning: Maximum number of lights is {MAX_LIGHT_NUM}.")
@@ -81,7 +78,6 @@ class App:
         if not show_window:
             glfw.window_hint(glfw.VISIBLE, False)
         window = glfw.create_window(self.width, self.height, "aPyOpenGL", None, None)
-        glfw.make_context_current(window)
 
         if not window:
             glfw.terminate()
@@ -149,11 +145,6 @@ class App:
         # capture video
         if self.record_mode != App.RecordMode.eNONE:
             if (self.frame - self.prev_frame) == 1:
-                # capture = self.capture_screen()
-                # cache_dir = os.path.join(self.capture_path, "videos", "cache")
-                # if not os.path.exists(cache_dir):
-                #     os.makedirs(cache_dir)
-                # cv2.imwrite(os.path.join(cache_dir, f"{self.frame:05d}.png"), capture)
                 self.captures.append(self.capture_screen())
                 
         # update previous frame
@@ -161,9 +152,10 @@ class App:
 
         # render fps
         self.frame_count += 1
-        if time.perf_counter() - self.start_time > 1.0:
-            self.render_fps = self.frame_count / (time.perf_counter() - self.start_time)
-            self.start_time = time.perf_counter()
+        now = time.perf_counter()
+        if now - self.start_time > 1.0:
+            self.render_fps = self.frame_count / (now - self.start_time)
+            self.start_time = now
             self.frame_count = 0
 
     def render(self):
@@ -277,8 +269,7 @@ class App:
     
     def save_image(self, image):
         image_dir = os.path.join(self.capture_path, "images")
-        if not os.path.exists(image_dir):
-            os.makedirs(image_dir)
+        os.makedirs(image_dir, exist_ok=True)
         
         image_path = os.path.join(image_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".png")
         image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
@@ -286,27 +277,8 @@ class App:
     
     def save_video(self):
         # path setup
-        # video_dir = os.path.join(self.capture_path, "videos")
-        # cache_dir = os.path.join(video_dir, "cache")
-        # video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
-
-        # # save video
-        # video = cv2.VideoWriter(video_path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (self.width, self.height))
-        # for file in sorted(os.listdir(cache_dir)):
-        #     image_path = os.path.join(cache_dir, file)
-        #     image = cv2.imread(image_path)
-        #     image = cv2.resize(image, (self.width, self.height))
-        #     video.write(image)
-        # video.release()
-
-        # # clean cache
-        # import shutil
-        # shutil.rmtree(cache_dir)
-
-        # path setup
         video_dir = os.path.join(self.capture_path, "videos")
-        if not os.path.exists(video_dir):
-            os.makedirs(video_dir)
+        os.makedirs(video_dir, exist_ok=True)
         video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
 
         # save video

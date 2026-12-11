@@ -3,15 +3,15 @@ import glm
 class Light:
     def __init__(
         self,
-        focus_position = glm.vec3(0),
-        color          = glm.vec3(1.0),
+        focus_position = None,
+        color          = None,
         intensity      = 1.0,
         L              = 5.0,
         z_near         = 0.1,
         z_far          = 100.0
     ):
-        self.__focus_position = focus_position
-        self.__color = color
+        self.__focus_position = glm.vec3(0) if focus_position is None else glm.vec3(focus_position)
+        self.__color = glm.vec3(1.0) if color is None else glm.vec3(color)
         self.__intensity = intensity
         self.__L = L
         self.__z_near = z_near
@@ -23,7 +23,7 @@ class Light:
     
     @property
     def position(self):
-        return NotImplementedError
+        raise NotImplementedError
     
     @property
     def focus_position(self):
@@ -49,15 +49,15 @@ class Light:
 class DirectionalLight(Light):
     def __init__(
         self,
-        direction      = glm.vec3(-1, -2, -1),
-        focus_position = glm.vec3(0),
-        color          = glm.vec3(1.0),
+        direction      = None,
+        focus_position = None,
+        color          = None,
         intensity      = 1.0,
         L              = 20.0,
         z_near         = 0.1,
         z_far          = 50.0
     ):
-        self.__direction   = direction
+        self.__direction   = glm.vec3(-1, -2, -1) if direction is None else glm.vec3(direction)
         super().__init__(focus_position, color, intensity, L, z_near, z_far)
 
     @property
@@ -77,17 +77,17 @@ class DirectionalLight(Light):
 class PointLight(Light):
     def __init__(
         self,
-        position       = glm.vec3(5),
-        focus_position = glm.vec3(0),
-        color          = glm.vec3(1.0),
+        position       = None,
+        focus_position = None,
+        color          = None,
         intensity      = 1.0,
-        attenuation    = glm.vec3(0.1, 0.01, 0.0),
+        attenuation    = None,
         L              = 5.0,
         z_near         = 1.0,
         z_far          = 40.0
     ):
-        self.__position    = position
-        self.__attenuation = attenuation
+        self.__position    = glm.vec3(5) if position is None else glm.vec3(position)
+        self.__attenuation = glm.vec3(0.1, 0.01, 0.0) if attenuation is None else glm.vec3(attenuation)
         super().__init__(focus_position, color, intensity, L, z_near, z_far)
     
     @property

@@ -59,6 +59,7 @@ class FontTexture:
             self.character_map[char] = character
         
         glBindTexture(GL_TEXTURE_2D, 0)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
 
         # VAO and VBO for text quads
         self.vao = glGenVertexArrays(1)
@@ -77,4 +78,4 @@ class FontTexture:
         return font_path
     
     def character(self, c):
-        return self.character_map[c]
+        return self.character_map.get(c, self.character_map["?"])

@@ -5,9 +5,9 @@ from .const import CAM_DOLLY_SENSITIVITY, CAM_TRACK_SENSITIVITY, CAM_TUMBLE_SENS
 class Camera:
     def __init__(
         self,
-        position       = glm.vec3(0, 3, 5),
-        orientation    = glm.mat3(1.0),
-        focus_position = glm.vec3(0, 0, 0),
+        position       = None,
+        orientation    = None,
+        focus_position = None,
         fov_y          = glm.radians(45),
         is_perspective = True,
         ortho_zoom     = 100.0,
@@ -15,9 +15,9 @@ class Camera:
         z_far          = 1000.0,
         zoom_factor    = 1.0,
     ):
-        self.__position       = position
-        self.__orientation    = orientation
-        self.__focus_position = focus_position
+        self.__position       = glm.vec3(0, 3, 5) if position is None else glm.vec3(position)
+        self.__orientation    = glm.mat3(1.0)     if orientation is None else glm.mat3(orientation)
+        self.__focus_position = glm.vec3(0, 0, 0) if focus_position is None else glm.vec3(focus_position)
         self.__up             = glm.vec3(0, 1, 0)
         self.__fov_y          = fov_y
         self.__is_perspective = is_perspective
@@ -72,8 +72,6 @@ class Camera:
             self.__ortho_zoom -= yoffset * 100
             self.__ortho_zoom  = max(0.1, min(self.__ortho_zoom, 1000))
 
-        self.update()
-
     def tumble(self, dx, dy):
         dx *= CAM_TUMBLE_SENSITIVITY
         dy *= CAM_TUMBLE_SENSITIVITY
@@ -112,8 +110,6 @@ class Camera:
     
     def switch_projection(self):
         self.__is_perspective = not self.__is_perspective
-        self.update()
     
     def set_ortho_zoom(self, ortho_zoom):
         self.__ortho_zoom = ortho_zoom
-        self.update()

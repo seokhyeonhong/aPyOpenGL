@@ -5,6 +5,12 @@ from OpenGL.GL import *
 
 from .const import CONSOLAS_FONT_PATH
 
+_SPECIAL_KEYS = {
+    glfw.KEY_SPACE: "Space",
+    glfw.KEY_LEFT:  "Left",
+    glfw.KEY_RIGHT: "Right",
+}
+
 class UI:
     def __init__(self):
         self.window = None
@@ -28,7 +34,6 @@ class UI:
     
     def resize_font(self, width, height):
         self.io.font_global_scale = min(width, height) / 750
-        self.impl.refresh_font_texture()
         
     def process_inputs(self):
         self.impl.process_inputs()
@@ -49,21 +54,16 @@ class UI:
                 imgui.separator()
                 if imgui.begin_menu(menu_name, True):
                     max_len = 0
+                    spacing = imgui.get_style().item_spacing.x
                     for item_name, _, _ in items:
-                        max_len = max(max_len, imgui.calc_text_size(item_name)[0] + imgui.calc_text_size(item_name)[1] * 2 + imgui.get_style().item_spacing.x)
+                        tw, th = imgui.calc_text_size(item_name)
+                        max_len = max(max_len, tw + th * 2 + spacing)
                     
                     for item_name, func, key in items:
                         clicked, activated = imgui.menu_item(item_name, "")
                         if key is not None:
                             text_key = glfw.get_key_name(key, 0)
-                            if text_key is not None:
-                                text_key = text_key.upper()
-                            elif key is glfw.KEY_SPACE:
-                                text_key = "Space"
-                            elif key is glfw.KEY_LEFT:
-                                text_key = "Left"
-                            elif key is glfw.KEY_RIGHT:
-                                text_key = "Right"
+                            text_key = text_key.upper() if text_key is not None else _SPECIAL_KEYS.get(key, "")
 
                             imgui.same_line(max_len)
                             imgui.text_disabled(text_key)
@@ -73,11 +73,6 @@ class UI:
                         
                     imgui.end_menu()
             imgui.end_main_menu_bar()
-        
-        # add slider to the glfw window
-        # imgui.begin("Slider")
-        # imgui.slider_float("float", 0, 1.0, 2.0, "%.3f")
-        # imgui.end()
 
 
     def render(self, show_ui=True):
@@ -94,28 +89,12 @@ class UI:
         self.menu_to_items[menu_name] = []
     
     def add_menu_item(self, menu_name, item_name, func, key=None):
-        if self.menu_to_items.get(menu_name, None) is None:
-            self.add_menu(menu_name)
-
-        self.menu_to_items[menu_name].append([item_name, func, key])
+        self.menu_to_items.setdefault(menu_name, []).append([item_name, func, key])
         if key is not None:
-            if self.key_to_func.get(key, None) is None:
-                self.key_to_func[key] = []
-            self.key_to_func[key].append(func)
-
-    # def add_render_toggle(self, menu_name, item_name, render_option, key=None, activated=False):
-    #     if self.menu_to_items.get(menu_name, None) is None:
-    #         self.add_menu(menu_name)
-
-    #     item = [render_option, key, activated]
-    #     self.menu_to_items[menu_name][item_name] = item
-
-    #     if key is not None:
-    #         self.hotkey_to_render_options.setdefault(key, [])
-    #         self.hotkey_to_render_options[key].append(render_option)
+            self.key_to_func.setdefault(key, []).append(func)
     
     def key_callback(self, window, key, scancode, action, mods):
-        if not action == glfw.PRESS:
+        if action != glfw.PRESS:
             return
         
         funcs = self.key_to_func.get(key, None)
