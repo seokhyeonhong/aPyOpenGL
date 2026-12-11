@@ -21,15 +21,17 @@ def fk(local_xforms, root_pos, skeleton):
         root_pos: (..., 3), global root position
         skeleton: aPyOpenGL.agl.Skeleton
     """
-    pre_xforms = np.tile(skeleton.pre_xforms, local_xforms.shape[:-3] + (1, 1, 1)) # (..., J, 4, 4)
-    pre_xforms[..., 0, :3, 3] = root_pos
-    
-    global_xforms = [pre_xforms[..., 0, :, :] @ local_xforms[..., 0, :, :]]
+    pre_xforms = skeleton._pre_xforms
+    parents    = skeleton._parent_idx
+
+    root_pre = np.broadcast_to(pre_xforms[0], local_xforms.shape[:-3] + (4, 4)).copy()
+    root_pre[..., :3, 3] = root_pos
+
+    global_xforms = [root_pre @ local_xforms[..., 0, :, :]]
     for i in range(1, skeleton.num_joints):
-        global_xforms.append(global_xforms[skeleton.parent_idx[i]] @ pre_xforms[..., i, :, :] @ local_xforms[..., i, :, :])
-    
-    global_xforms = np.stack(global_xforms, axis=-3) # (..., J, 4, 4)
-    return global_xforms
+        global_xforms.append(global_xforms[parents[i]] @ pre_xforms[i] @ local_xforms[..., i, :, :])
+
+    return np.stack(global_xforms, axis=-3)
 
 """
 Transformation matrix to other representation

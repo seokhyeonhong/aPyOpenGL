@@ -7,9 +7,8 @@ from . import rotmat, quat, aaxis, xform
 Operations
 """
 def fk(local_ortho6d, root_pos, skeleton):
-    global_xforms = xform.fk(to_xform(local_ortho6d), root_pos, skeleton)
-    global_ortho6ds, global_pos = xform.to_ortho6d(global_xforms), xform.to_translation(global_xforms)
-    return global_ortho6ds, global_pos
+    global_rotmats, global_pos = rotmat.fk(to_rotmat(local_ortho6d), root_pos, skeleton)
+    return rotmat.to_ortho6d(global_rotmats), global_pos
 
 def mul(r0, r1):
     r0_ = to_rotmat(r0)

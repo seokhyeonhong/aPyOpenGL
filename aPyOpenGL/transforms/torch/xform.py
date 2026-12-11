@@ -21,16 +21,17 @@ def fk(local_xforms, root_pos, skeleton):
         root_pos: (..., 3), global root position
         skeleton: aPyOpenGL.agl.Skeleton
     """
-    pre_xforms = torch.from_numpy(skeleton.pre_xforms).to(local_xforms.device) # (J, 4, 4)
-    pre_xforms = torch.tile(pre_xforms, local_xforms.shape[:-3] + (1, 1, 1)) # (..., J, 4, 4)
-    pre_xforms[..., 0, :3, 3] = root_pos
-    
-    global_xforms = [pre_xforms[..., 0, :, :] @ local_xforms[..., 0, :, :]]
+    pre_xforms = torch.from_numpy(skeleton._pre_xforms).to(device=local_xforms.device, dtype=local_xforms.dtype)
+    parents    = skeleton._parent_idx
+
+    root_pre = pre_xforms[0].expand(local_xforms.shape[:-3] + (4, 4)).clone()
+    root_pre[..., :3, 3] = torch.as_tensor(root_pos, device=local_xforms.device, dtype=local_xforms.dtype)
+
+    global_xforms = [root_pre @ local_xforms[..., 0, :, :]]
     for i in range(1, skeleton.num_joints):
-        global_xforms.append(global_xforms[skeleton.parent_idx[i]] @ pre_xforms[..., i, :, :] @ local_xforms[..., i, :, :])
-    
-    global_xforms = torch.stack(global_xforms, dim=-3) # (..., J, 4, 4)
-    return global_xforms
+        global_xforms.append(global_xforms[parents[i]] @ pre_xforms[i] @ local_xforms[..., i, :, :])
+
+    return torch.stack(global_xforms, dim=-3)
 
 """
 Transformation matrix to other representation

@@ -100,38 +100,34 @@ class Motion:
             if verbose:
                 print(" >  >  >  >  Write BVH hierarchy")
             f.write("HIERARCHY\n")
+            skel = self.__poses[0]._skeleton
             joint_order = self._write_hierarchy(
-                f, self.skeleton, 0, scale, rot_order
+                f, skel, 0, scale, rot_order
             )
             """ Write data """
             if verbose:
                 print(" >  >  >  >  Write BVH data")
-            t_start = 0
             dt = 1.0 / self.fps
             num_frames = self.num_frames
             f.write("MOTION\n")
             f.write("Frames: %d\n" % num_frames)
             f.write("Frame Time: %f\n" % dt)
-            t = t_start
 
-            for i in range(num_frames):
+            idx_by_name = skel.idx_by_name
+            joint_indices = [idx_by_name[name] for name in joint_order]
+            root_positions = np.stack([p.root_pos for p in self.__poses], axis=0) * scale
+            local_quats = np.stack([p.local_quats for p in self.__poses], axis=0)[:, joint_indices]
+            eulers = n_quat.to_euler(local_quats, rot_order, radians=False)
+            frame_data = np.concatenate([root_positions, eulers.reshape(num_frames, -1)], axis=1)
+
+            for i, row in enumerate(frame_data):
                 if verbose and i % self.fps == 0:
                     print(
                         "\r >  >  >  >  %d/%d processed (%d FPS)"
                         % (i + 1, num_frames, self.fps),
                         end=" ",
                     )
-                pose = self.__poses[i]
-
-                p = self.__poses[i].root_pos
-                p *= scale
-                f.write("%f %f %f " % (p[0], p[1], p[2]))
-                for quat in self.__poses[i].local_quats:
-                    # R = self._Q2E(quat, rot_order)
-                    R = n_quat.to_euler(quat, rot_order, radians=False)
-                    f.write("%f %f %f " % (R[0], R[1], R[2]))
-                f.write("\n")
-                t += dt
+                f.write(" ".join("%f" % v for v in row) + " \n")
                 if verbose and i == num_frames - 1:
                     print(
                         "\r >  >  >  >  %d/%d processed (%d FPS)"
@@ -140,14 +136,9 @@ class Motion:
 
     def _write_hierarchy(self, file, skeleton, joint_idx, scale=1.0, rot_order="XYZ", tab=""):
         def rot_order_to_str(order):
-            if order == "xyz" or order == "XYZ":
-                return "Xrotation Yrotation Zrotation"
-            elif order == "zyx" or order == "ZYX":
-                return "Zrotation Yrotation Xrotation"
-            elif order == "zxy" or order == "ZXY":
-                return "Zrotation Xrotation Yrotation"
-            else:
+            if len(order) != 3 or set(order.lower()) != {"x", "y", "z"}:
                 raise NotImplementedError
+            return " ".join(f"{c.upper()}rotation" for c in order)
 
         joint = skeleton.joints[joint_idx]
         child_joints = skeleton.children_idx[joint_idx]

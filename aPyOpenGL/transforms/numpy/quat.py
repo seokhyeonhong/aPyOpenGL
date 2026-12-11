@@ -103,23 +103,19 @@ def fk(local_quats, root_pos, skeleton):
         root_pos: (..., 3), global root position
         skeleton: aPyOpenGL.agl.Skeleton
     """
-    pre_xforms = np.tile(skeleton.pre_xforms, local_quats.shape[:-2] + (1, 1, 1)) # (..., J, 4, 4)
-    pre_quats  = xform.to_quat(pre_xforms) # (..., J, 4)
-    pre_pos    = xform.to_translation(pre_xforms) # (..., J, 3)
-    pre_pos[..., 0, :] = root_pos
+    pre_quats = skeleton._pre_quats
+    pre_pos   = skeleton._local_pos
+    parents   = skeleton._parent_idx
 
-    global_quats = [mul(pre_quats[..., 0, :], local_quats[..., 0, :])]
-    global_pos = [pre_pos[..., 0, :]]
+    global_quats = [mul(pre_quats[0], local_quats[..., 0, :])]
+    global_pos   = [np.broadcast_to(np.asarray(root_pos, dtype=local_quats.dtype), local_quats.shape[:-2] + (3,))]
 
     for i in range(1, skeleton.num_joints):
-        parent_idx = skeleton.parent_idx[i]
-        global_quats.append(mul(mul(global_quats[parent_idx], pre_quats[..., i, :]), local_quats[..., i, :]))
-        global_pos.append(mul_vec(global_quats[parent_idx], pre_pos[..., i, :]) + global_pos[parent_idx])
-    
-    global_quats = np.stack(global_quats, axis=-2) # (..., J, 4)
-    global_pos = np.stack(global_pos, axis=-2) # (..., J, 3)
+        p = parents[i]
+        global_quats.append(mul(mul(global_quats[p], pre_quats[i]), local_quats[..., i, :]))
+        global_pos.append(mul_vec(global_quats[p], pre_pos[i]) + global_pos[p])
 
-    return global_quats, global_pos
+    return np.stack(global_quats, axis=-2), np.stack(global_pos, axis=-2)
 
 """
 Quaternion to other representations

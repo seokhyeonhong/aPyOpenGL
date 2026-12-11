@@ -1,9 +1,8 @@
 import os
 import re
 import numpy as np
-import multiprocessing as mp
 
-from .motion import Joint, Skeleton, Pose, Motion
+from .motion import Skeleton, Pose, Motion
 from .model  import Model
 
 from aPyOpenGL.transforms import n_euler
@@ -12,18 +11,6 @@ channelmap = {
     'Xrotation': 'x',
     'Yrotation': 'y',
     'Zrotation': 'z'
-}
-
-channelmap_inv = {
-    'x': 'Xrotation',
-    'y': 'Yrotation',
-    'z': 'Zrotation',
-}
-
-ordermap = {
-    'x': 0,
-    'y': 1,
-    'z': 2,
 }
 
 class BVH:
@@ -50,16 +37,26 @@ class BVH:
             print(f"{self.filename} is not a bvh file.")
             return
         
-        i = 0
         active = -1
         end_site = False
+        orders = []
+        motion_lines = []
+        in_motion_data = False
 
         skeleton = Skeleton(joints=[])
 
         with open(self.filename, "r") as f:
             for line in f:
+                if in_motion_data:
+                    stripped = line.strip()
+                    if stripped:
+                        motion_lines.append(stripped)
+                    continue
+
                 if "HIERARCHY" in line: continue
-                if "MOTION" in line: continue
+                if "MOTION" in line:
+                    skeleton.recompute_pre_xform()
+                    continue
                 if "{" in line: continue
 
                 rmatch = re.match(r"ROOT (\w+)", line)
@@ -72,14 +69,13 @@ class BVH:
                     if end_site:
                         end_site = False
                     else:
-                        active = skeleton.parent_idx[active]
+                        active = skeleton._parent_idx[active]
                     continue
 
-                offmatch = re.match(r"\s*OFFSET\s+([\-\d\.e]+)\s+([\-\d\.e]+)\s+([\-\d\.e]+)", line)
+                offmatch = re.match(r"\s*OFFSET\s+([+\-\d\.eE]+)\s+([+\-\d\.eE]+)\s+([+\-\d\.eE]+)", line)
                 if offmatch:
                     if not end_site:
                         skeleton.joints[active].local_pos = np.array(list(map(float, offmatch.groups())), dtype=np.float32) * self.scale
-                        skeleton.recompute_pre_xform()
                     continue
 
                 chanmatch = re.match(r"\s*CHANNELS\s+(\d+)", line)
@@ -91,6 +87,7 @@ class BVH:
                     if any([p not in channelmap for p in parts]):
                         continue
                     order = "".join([channelmap[p] for p in parts])
+                    orders.append(order)
 
                     if active == 0:
                         assert channels == 6, f"Root joint must have 6 channels, but got {channels}"
@@ -110,36 +107,30 @@ class BVH:
                     end_site = True
                     continue
 
-                fmatch = re.match("\s*Frames:\s+(\d+)", line)
+                fmatch = re.match(r"\s*Frames:\s+(\d+)", line)
                 if fmatch:
-                    fnum = int(fmatch.group(1))
-                    # positions = np.zeros((fnum, skeleton.num_joints, 3), dtype=np.float32)
-                    # rotations = np.zeros((fnum, skeleton.num_joints, 3), dtype=np.float32)
                     continue
 
-                fmatch = re.match("\s*Frame Time:\s+([\d\.]+)", line)
+                fmatch = re.match(r"\s*Frame Time:\s+([+\-\d\.eE]+)", line)
                 if fmatch:
-                    frametime = float(fmatch.group(1))
-                    fps = round(1. / frametime)
-                    # if fps % self.target_fps != 0:
-                    #     raise Exception(f"Invalid target fps for {self.filename}: {self.target_fps} (fps: {fps})")
-
-                    # sampling_step = fps // self.target_fps
+                    in_motion_data = True
                     continue
 
-                dmatch = line.strip().split(' ')
-                if dmatch:
-                    try:
-                        data_block = np.array(list(map(float, dmatch)), dtype=np.float32)
-                        data_block = data_block[self._valid_channel_idx]
-
-                        root_pos = data_block[0:3] * self.scale
-                        joint_rots = data_block[3:].reshape(skeleton.num_joints, 3)
-                        local_quats = n_euler.to_quat(joint_rots, order, radians=False)
-                        self.poses.append(Pose(skeleton, local_quats, root_pos))
-                        i += 1
-                    except:
-                        breakpoint()
+        if motion_lines:
+            data = np.fromstring(" ".join(motion_lines), sep=" ", dtype=np.float32)
+            if data.size != len(motion_lines) * self._cumsum_channels:
+                raise ValueError(f"Unexpected BVH motion data size in {self.filename}: {data.size}")
+            data = data.reshape(len(motion_lines), self._cumsum_channels)[:, self._valid_channel_idx]
+            root_positions = data[:, :3] * self.scale
+            joint_rots = data[:, 3:].reshape(len(motion_lines), skeleton.num_joints, 3)
+            if len(set(orders)) == 1:
+                local_quats = n_euler.to_quat(joint_rots, orders[0], radians=False)
+            else:
+                local_quats = np.stack(
+                    [n_euler.to_quat(joint_rots[:, j], orders[j], radians=False) for j in range(skeleton.num_joints)],
+                    axis=1,
+                )
+            self.poses = [Pose(skeleton, local_quats[t], root_positions[t]) for t in range(len(motion_lines))]
 
         # self.poses = self.poses[1::sampling_step]
     

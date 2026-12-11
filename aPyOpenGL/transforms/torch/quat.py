@@ -107,24 +107,20 @@ def fk(local_quats, root_pos, skeleton):
         root_pos: (..., 3), global root position
         skeleton: aPyOpenGL.agl.Skeleton
     """
-    pre_xforms = torch.from_numpy(skeleton.pre_xforms).to(local_quats.device)
-    pre_xforms = torch.tile(pre_xforms, local_quats.shape[:-2] + (1, 1, 1)) # (..., J, 4, 4)
-    pre_quats  = xform.to_quat(pre_xforms)
-    pre_pos    = xform.to_translation(pre_xforms)
-    pre_pos[..., 0, :] = root_pos
+    pre_quats = torch.from_numpy(skeleton._pre_quats).to(device=local_quats.device, dtype=local_quats.dtype)
+    pre_pos   = torch.from_numpy(skeleton._local_pos).to(device=local_quats.device, dtype=local_quats.dtype)
+    parents   = skeleton._parent_idx
 
-    global_quats = [mul(pre_quats[..., 0, :], local_quats[..., 0, :])]
-    global_pos = [pre_pos[..., 0, :]]
+    root_pos = torch.as_tensor(root_pos, device=local_quats.device, dtype=local_quats.dtype).expand(local_quats.shape[:-2] + (3,))
+    global_quats = [mul(pre_quats[0], local_quats[..., 0, :])]
+    global_pos   = [root_pos]
 
     for i in range(1, skeleton.num_joints):
-        parent_idx = skeleton.parent_idx[i]
-        global_quats.append(mul(mul(global_quats[parent_idx], pre_quats[..., i, :]), local_quats[..., i, :]))
-        global_pos.append(mul_vec(global_quats[parent_idx], pre_pos[..., i, :]) + global_pos[parent_idx])
-    
-    global_quats = torch.stack(global_quats, dim=-2) # (..., J, 4)
-    global_pos = torch.stack(global_pos, dim=-2) # (..., J, 3)
+        p = parents[i]
+        global_quats.append(mul(mul(global_quats[p], pre_quats[i]), local_quats[..., i, :]))
+        global_pos.append(mul_vec(global_quats[p], pre_pos[i]) + global_pos[p])
 
-    return global_quats, global_pos
+    return torch.stack(global_quats, dim=-2), torch.stack(global_pos, dim=-2)
 
 """ Quaternion to other representations """
 def to_aaxis(quat):
