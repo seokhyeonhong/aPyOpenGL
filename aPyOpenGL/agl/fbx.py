@@ -211,28 +211,6 @@ class FBX:
         for data in mesh_data:
             mesh = core.MeshGL()
 
-            if data.is_skinned:
-                mesh.is_skinned = True
-                mesh.vertices = core.to_vertex_array(
-                    data.positions,
-                    data.normals,
-                    data.uvs,
-                    tangents=data.tangents,
-                    bitangents=data.bitangents,
-                    lbs_indices1=data.skinning_data.joint_indices1,
-                    lbs_weights1=data.skinning_data.joint_weights1,
-                    lbs_indices2=data.skinning_data.joint_indices2,
-                    lbs_weights2=data.skinning_data.joint_weights2
-                )
-                mesh.joint_names = data.skinning_data.joint_names
-                mesh.name_to_idx = data.skinning_data.name_to_idx
-                mesh.bind_xform_inv = data.skinning_data.offset_xform
-                mesh.control_point_idx_to_vertex_idx = data.control_point_idx_to_vertex_idx
-                mesh.vertex_idx_to_control_point_idx = data.vertex_idx_to_control_point_idx
-            else:
-                mesh.is_skinned = False
-                mesh.vertices = core.to_vertex_array(data.positions, data.normals, data.uvs, data.tangents, data.bitangents)
-            
             # set materials and texture
             id_to_material_idx = {}
             materials = []
@@ -250,26 +228,65 @@ class FBX:
                     gl_texture = TextureLoader.load(texture_info.filename)
                     gl_texture_type = FBX_PROPERTY_NAMES.get(str(texture_info.property), "unknown")
                     material.set_texture(gl_texture, gl_texture_type)
-                
+
                 materials.append(material)
-            
+
             # set vertex material connection
-            for i in range(len(data.polygon_material_connection)):
-                material_id = data.polygon_material_connection[i]
-                if material_id not in id_to_material_idx:
-                    continue
-                material_id = id_to_material_idx[material_id]
+            num_verts = len(data.positions)
+            material_ids = np.zeros(num_verts, dtype=np.int32)
+            if len(data.polygon_material_connection) > 0:
+                mapped_poly_mats = np.array(
+                    [id_to_material_idx.get(mid, 0) for mid in data.polygon_material_connection],
+                    dtype=np.int32,
+                )
+                tri_idx = np.asarray(data.indices, dtype=np.intp)[: len(mapped_poly_mats) * 3].reshape(-1, 3)
+                material_ids[tri_idx.ravel()] = np.repeat(mapped_poly_mats, 3)
 
-                idx0 = data.indices[i * 3 + 0]
-                idx1 = data.indices[i * 3 + 1]
-                idx2 = data.indices[i * 3 + 2]
+            if data.is_skinned:
+                mesh.is_skinned = True
+                sd = data.skinning_data
+                mesh.joint_names = sd.joint_names
+                mesh.name_to_idx = sd.name_to_idx
+                mesh.bind_xform_inv = sd.offset_xform
+                mesh.control_point_idx_to_vertex_idx = data.control_point_idx_to_vertex_idx
+                mesh.vertex_idx_to_control_point_idx = data.vertex_idx_to_control_point_idx
+                lbs_i1, lbs_w1, lbs_i2, lbs_w2 = (
+                    sd.joint_indices1,
+                    sd.joint_weights1,
+                    sd.joint_indices2,
+                    sd.joint_weights2,
+                )
+            else:
+                mesh.is_skinned = False
+                lbs_i1 = lbs_w1 = lbs_i2 = lbs_w2 = None
 
-                mesh.vertices[idx0].material_id = material_id
-                mesh.vertices[idx1].material_id = material_id
-                mesh.vertices[idx2].material_id = material_id
-            
+            mesh._vertex_arrays = (
+                data.positions,
+                data.normals,
+                data.uvs,
+                data.tangents,
+                data.bitangents,
+                material_ids,
+                lbs_i1,
+                lbs_w1,
+                lbs_i2,
+                lbs_w2,
+            )
             mesh.indices = data.indices
-            mesh.vao = core.bind_mesh(mesh.vertices, mesh.indices, compute_tangent=False)
+            mesh.vao = core.bind_mesh_arrays(
+                data.positions,
+                data.normals,
+                data.uvs,
+                data.indices,
+                tangents=data.tangents,
+                bitangents=data.bitangents,
+                material_ids=material_ids,
+                lbs_indices1=lbs_i1,
+                lbs_weights1=lbs_w1,
+                lbs_indices2=lbs_i2,
+                lbs_weights2=lbs_w2,
+                compute_tangent=False,
+            )
 
             results.append((mesh, materials))
 

@@ -4,8 +4,7 @@ import numpy as np
 from .mesh import *
 
 def _init_mesh_vao(vao_self, positions, normals, tex_coords, indices):
-    vertices = to_vertex_array(positions, normals, tex_coords)
-    vao = bind_mesh(vertices, indices)
+    vao = bind_mesh_arrays(positions, normals, tex_coords, indices, compute_tangent=True)
     VAO.__init__(vao_self, vao.id, vao.vbos, vao.ebo, vao.indices)
 
 def _add_cap(positions, normals, tex_coords, indices, x, z, y, radius, top=False):

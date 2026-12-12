@@ -127,8 +127,13 @@ class Heightmap:
 
     @staticmethod
     def get_vao(positions, normals, uvs, indices):
-        vertices = core.to_vertex_array(positions.reshape(-1, 3), normals.reshape(-1, 3), uvs.reshape(-1, 2))
-        return core.bind_mesh(vertices, indices)
+        return core.bind_mesh_arrays(
+            positions.reshape(-1, 3),
+            normals.reshape(-1, 3),
+            uvs.reshape(-1, 2),
+            indices,
+            compute_tangent=True,
+        )
     
     @staticmethod
     def sample_height(heightmap, x, z, h_scale, v_scale):

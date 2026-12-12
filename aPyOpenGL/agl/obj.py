@@ -2,76 +2,66 @@ from __future__ import annotations
 
 import os
 import glm
+import numpy as np
 
-from .core import VAO, VertexGL, bind_mesh
+from .core import VAO, VertexGL, bind_mesh_arrays, to_vertex_array
 from .material import Material
 
-def parse_obj(path, scale, verbose=False):
+def _parse_obj_raw(path, scale, verbose=False):
     if not path.endswith(".obj"):
         raise Exception(f"File must be .obj format, but got {path}")
-    
-    positions, uvs, normals, faces = [], [], [], []
+
+    positions, uvs, normals = [], [], []
+    face_pos_idx, face_uv_idx, face_norm_idx, face_mtls = [], [], [], []
     mtl_files = []
     current_mtl = "default"
 
     with open(path, "r") as f:
-        lines = f.readlines()
-
-        for line_idx, line in enumerate(lines):
+        for line_idx, line in enumerate(f):
             tokens = line.strip().split()
             if not tokens:
                 continue
-            
+
             prefix = tokens[0]
 
-            # material
             if prefix == "mtllib":
-                file_path = os.path.join(os.path.dirname(path), tokens[1])
-                mtl_files.append(file_path)
-
-            # group
+                mtl_files.append(os.path.join(os.path.dirname(path), tokens[1]))
             elif prefix == "g":
                 continue
-
-            # vertex
             elif prefix == "v":
-                vertex = glm.vec3(list(map(float, tokens[1:4]))) * scale
-                positions.append(vertex)
-            
-            # uv
+                positions.append((float(tokens[1]) * scale, float(tokens[2]) * scale, float(tokens[3]) * scale))
             elif prefix == "vt":
-                tex_coord = glm.vec2(list(map(float, tokens[1:3])))
-                uvs.append(tex_coord)
-            
-            # normal
+                uvs.append((float(tokens[1]), float(tokens[2])))
             elif prefix == "vn":
-                normal = glm.vec3(list(map(float, tokens[1:4])))
-                normals.append(normal)
-            
-            # face
+                normals.append((float(tokens[1]), float(tokens[2]), float(tokens[3])))
             elif prefix == "f":
                 vertices = [token.split("/") for token in tokens[1:]]
-                
                 if len(vertices) < 3:
                     raise Exception(f"Faces with less than 3 vertices are not supported: {line}")
-                
+
                 # general fan triangulation, taking the first vertex as the anchor
                 for i in range(1, len(vertices) - 1):
                     for vtn in (vertices[0], vertices[i], vertices[i + 1]):
-                        position_index = int(vtn[0]) - 1
-                        uv_index = int(vtn[1]) - 1 if len(vtn) > 1 and vtn[1] != "" else -1
-                        normal_index = int(vtn[2]) - 1 if len(vtn) > 2 and vtn[2] != "" else -1
-                        faces.append((position_index, uv_index, normal_index, current_mtl))
-            # material
+                        face_pos_idx.append(int(vtn[0]) - 1)
+                        face_uv_idx.append(int(vtn[1]) - 1 if len(vtn) > 1 and vtn[1] != "" else -1)
+                        face_norm_idx.append(int(vtn[2]) - 1 if len(vtn) > 2 and vtn[2] != "" else -1)
+                        face_mtls.append(current_mtl)
             elif prefix == "usemtl":
                 current_mtl = tokens[1]
-            
-            # unknown
             else:
                 if verbose:
                     print("Line {}: Unknown line {}".format(line_idx, line.replace("\n", "")))
                 continue
-                
+
+    return positions, uvs, normals, face_pos_idx, face_uv_idx, face_norm_idx, face_mtls, mtl_files
+
+
+def parse_obj(path, scale, verbose=False):
+    raw_pos, raw_uv, raw_nrm, f_pos, f_uv, f_nrm, f_mtl, mtl_files = _parse_obj_raw(path, scale, verbose=verbose)
+    positions = [glm.vec3(*p) for p in raw_pos]
+    uvs = [glm.vec2(*u) for u in raw_uv]
+    normals = [glm.vec3(*n) for n in raw_nrm]
+    faces = list(zip(f_pos, f_uv, f_nrm, f_mtl))
     return positions, uvs, normals, faces, mtl_files
 
 def parse_mtl(path, verbose=False):
@@ -133,33 +123,51 @@ def parse_mtl(path, verbose=False):
 
 class Obj(VAO):
     def __init__(self, path, scale=1.0):
-        v_array, v_index, materials = Obj.generate_vertices(path, scale)
-        vao = bind_mesh(v_array, v_index)
+        positions, normals, uvs, material_ids, indices, materials = Obj.generate_vertex_arrays(path, scale)
+        vao = bind_mesh_arrays(positions, normals, uvs, indices, material_ids=material_ids, compute_tangent=True)
         super().__init__(vao.id, vao.vbos, vao.ebo, vao.indices)
 
         self.materials = materials
-    
-    
+
     @staticmethod
-    def generate_vertices(path, scale=1.0):
-        positions, uvs, normals, faces, mtl_files = parse_obj(path, scale)
+    def generate_vertex_arrays(path, scale=1.0):
+        raw_pos, raw_uv, raw_nrm, f_pos, f_uv, f_nrm, f_mtl, mtl_files = _parse_obj_raw(path, scale)
 
         # parse materials
-        mtl_dict = { "default": Material() }
+        mtl_dict = {"default": Material()}
         for file in mtl_files:
             if file is not None:
                 mtl_dict.update(parse_mtl(file))
         materials = list(mtl_dict.values())
         name_to_mtl_idx = {name: idx for idx, name in enumerate(mtl_dict.keys())}
 
-        # generate vertices
-        vertex_array = [VertexGL(
-            position    = positions[p_idx],
-            normal      = normals[n_idx] if n_idx != -1 else glm.vec3(0),
-            uv          = uvs[uv_idx] if uv_idx != -1 else glm.vec2(0),
-            material_id = name_to_mtl_idx.get(mtl_name, 0)
-        ) for p_idx, uv_idx, n_idx, mtl_name in faces]
+        n_verts = len(f_pos)
+        pos_arr = np.asarray(raw_pos, dtype=np.float32) if raw_pos else np.zeros((0, 3), dtype=np.float32)
+        uv_arr = np.asarray(raw_uv, dtype=np.float32) if raw_uv else np.zeros((0, 2), dtype=np.float32)
+        nrm_arr = np.asarray(raw_nrm, dtype=np.float32) if raw_nrm else np.zeros((0, 3), dtype=np.float32)
 
-        vertex_index = list(range(len(vertex_array)))
+        p_idx = np.asarray(f_pos, dtype=np.intp)
+        u_idx = np.asarray(f_uv, dtype=np.intp)
+        n_idx = np.asarray(f_nrm, dtype=np.intp)
 
-        return vertex_array, vertex_index, materials
+        v_positions = pos_arr[p_idx] if n_verts > 0 else np.zeros((0, 3), dtype=np.float32)
+        if n_verts > 0 and len(uv_arr) > 0:
+            v_uvs = np.where((u_idx != -1)[:, None], uv_arr[np.maximum(u_idx, 0)], 0.0).astype(np.float32)
+        else:
+            v_uvs = np.zeros((n_verts, 2), dtype=np.float32)
+        if n_verts > 0 and len(nrm_arr) > 0:
+            v_normals = np.where((n_idx != -1)[:, None], nrm_arr[np.maximum(n_idx, 0)], 0.0).astype(np.float32)
+        else:
+            v_normals = np.zeros((n_verts, 3), dtype=np.float32)
+
+        material_ids = np.array([name_to_mtl_idx.get(name, 0) for name in f_mtl], dtype=np.int32)
+        indices = np.arange(n_verts, dtype=np.uint32)
+        return v_positions, v_normals, v_uvs, material_ids, indices, materials
+
+    @staticmethod
+    def generate_vertices(path, scale=1.0):
+        positions, normals, uvs, material_ids, indices, materials = Obj.generate_vertex_arrays(path, scale)
+        vertex_array = to_vertex_array(positions, normals, uvs)
+        for v, mid in zip(vertex_array, material_ids.tolist()):
+            v.material_id = mid
+        return vertex_array, indices.tolist(), materials
