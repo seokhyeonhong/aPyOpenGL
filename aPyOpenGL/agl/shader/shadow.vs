@@ -12,15 +12,27 @@ layout(location=8) in ivec4 vLbsJointIDs2;
 layout(location=9) in vec4  vLbsWeights2;
 
 // --------------------------------------------
-// uniform data
+// uniform & buffer data
 // --------------------------------------------
-uniform mat4 uLightSpaceMatrix;
+layout(std140, binding = 0) uniform SceneUBO
+{
+    mat4 uPV;
+    mat4 uLightSpaceMatrix;
+    vec4 uViewPosition;
+    vec4 uSkyColor_LightNum;
+    vec4 uLightVector[4];
+    vec4 uLightColor[4];
+    vec4 uLightAttenuation[4];
+};
+
+layout(std430, binding = 1) readonly buffer InstanceBuffer
+{
+    mat4 bInstanceModel[];
+};
+
 uniform mat4 uModel;
 uniform bool uIsSkinned;
-
-#define MAX_INSTANCE_NUM 100
 uniform int  uInstanceNum;
-uniform mat4 uInstanceModel[MAX_INSTANCE_NUM];
 
 mat4 GetJointMatrix(ivec4 ids, vec4 weights)
 {
@@ -53,7 +65,7 @@ void main()
     }
     else
     {
-        M = uInstanceModel[gl_InstanceID];
+        M = bInstanceModel[gl_InstanceID];
     }
     gl_Position = uLightSpaceMatrix * M * vec4(vPosition, 1.0f);
 }

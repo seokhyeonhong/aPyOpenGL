@@ -1,5 +1,6 @@
 import os
 import glm
+import numpy as np
 from OpenGL.GL import *
 
 from ..const import AGL_PATH
@@ -69,10 +70,14 @@ class Shader:
     def set_multiple_int(self, name, values):   glUniform1iv(self._loc(name), len(values), values)
     def set_multiple_float(self, name, values): glUniform1fv(self._loc(name), len(values), values)
     def set_multiple_mat4(self, name, values):
-        if not values:
+        if values is None or len(values) == 0:
             return
-        arr = glm.array(values)
-        glUniformMatrix4fv(self._loc(name), len(values), GL_FALSE, arr.ptr)
+        if isinstance(values, np.ndarray):
+            arr = np.ascontiguousarray(values, dtype=np.float32)
+            glUniformMatrix4fv(self._loc(name), len(arr), GL_TRUE, arr)
+        else:
+            arr = glm.array(values)
+            glUniformMatrix4fv(self._loc(name), len(values), GL_FALSE, arr.ptr)
 
 def _check_shader_compile_error(handle):
     success = glGetShaderiv(handle, GL_COMPILE_STATUS)

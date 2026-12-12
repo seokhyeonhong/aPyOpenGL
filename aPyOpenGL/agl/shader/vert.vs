@@ -1,4 +1,5 @@
 #version 430
+#define MAX_JOINT_NUM 150
 
 // --------------------------------------------
 // input vertex data
@@ -26,26 +27,53 @@ flat out int fMaterialID;
 out vec4     fPosLightSpace;
 
 // --------------------------------------------
-// uniform data
+// uniform & buffer data
 // --------------------------------------------
-uniform mat4 uPV;
-uniform mat4 uModel;
-uniform mat4 uLightSpaceMatrix;
+layout(std140, binding = 0) uniform SceneUBO
+{
+    mat4 uPV;
+    mat4 uLightSpaceMatrix;
+    vec4 uViewPosition;
+    vec4 uSkyColor_LightNum;
+    vec4 uLightVector[4];
+    vec4 uLightColor[4];
+    vec4 uLightAttenuation[4];
+};
 
-#define MAX_INSTANCE_NUM 100
+layout(std430, binding = 1) readonly buffer InstanceBuffer
+{
+    mat4 bInstanceModel[];
+};
+
+uniform mat4 uModel;
+uniform bool uIsSkinned;
+uniform mat4 uLbsJoints[MAX_JOINT_NUM];
 uniform int  uInstanceNum;
-uniform mat4 uInstanceModel[MAX_INSTANCE_NUM];
+
+mat4 GetJointMatrix(ivec4 ids, vec4 weights)
+{
+    mat4 m = mat4(0.0f);
+    for (int i = 0; i < 4 && 0 <= ids[i] && ids[i] < MAX_JOINT_NUM; ++i)
+    {
+        m += uLbsJoints[ids[i]] * weights[i];
+    }
+    return m;
+}
 
 void main()
 {
     mat4 M = mat4(1.0f);
-    if (uInstanceNum == 1)
+    if (uIsSkinned)
+    {
+        M = GetJointMatrix(vLbsJointIDs1, vLbsWeights1) + GetJointMatrix(vLbsJointIDs2, vLbsWeights2);
+    }
+    else if (uInstanceNum == 1)
     {
         M = uModel;
     }
     else
     {
-        M = uInstanceModel[gl_InstanceID];
+        M = bInstanceModel[gl_InstanceID];
     }
     fPosition      = vec3(M * vec4(vPosition, 1.0f));
     fTangent       = normalize(mat3(M) * vTangent);

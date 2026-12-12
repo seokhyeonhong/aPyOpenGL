@@ -67,21 +67,121 @@ class Render:
     # irradiance map
     irradiance_map = None
 
-    # VAO cache
+    # VAO cache & GPU buffers
     vao_cache = {}
     _axis_model = None
+    _scene_ubo = None
+    _scene_ubo_data = np.zeros(88, dtype=np.float32)
+    _instance_ssbo = None
+    _instance_ssbo_capacity = 0
+
+    @staticmethod
+    def _ensure_scene_ubo():
+        if Render._scene_ubo is None:
+            ubo = int(glGenBuffers(1))
+            glBindBuffer(GL_UNIFORM_BUFFER, ubo)
+            glBufferData(GL_UNIFORM_BUFFER, Render._scene_ubo_data.nbytes, None, GL_DYNAMIC_DRAW)
+            glBindBuffer(GL_UNIFORM_BUFFER, 0)
+            Render._scene_ubo = ubo
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, Render._scene_ubo)
+
+    @staticmethod
+    def _upload_instance_matrices(mats_col_major: np.ndarray):
+        n = len(mats_col_major)
+        if n == 0:
+            return
+        if Render._instance_ssbo is None:
+            Render._instance_ssbo = int(glGenBuffers(1))
+            Render._instance_ssbo_capacity = 0
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, Render._instance_ssbo)
+        if n > Render._instance_ssbo_capacity:
+            new_cap = max(n, Render._instance_ssbo_capacity * 2, 256)
+            glBufferData(GL_SHADER_STORAGE_BUFFER, new_cap * 64, None, GL_DYNAMIC_DRAW)
+            Render._instance_ssbo_capacity = new_cap
+        arr = np.ascontiguousarray(mats_col_major, dtype=np.float32)
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, arr.nbytes, arr)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0)
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, Render._instance_ssbo)
+
+    @staticmethod
+    def _to_vec3_array(val, n):
+        if isinstance(val, glm.vec3):
+            return np.broadcast_to(np.array((val.x, val.y, val.z), dtype=np.float32), (n, 3)), None
+        if isinstance(val, np.ndarray):
+            arr = np.asarray(val, dtype=np.float32)
+            if arr.ndim == 1:
+                return np.broadcast_to(arr, (n, 3)), None
+            m = min(n, len(arr))
+            return arr[:m], m
+        if isinstance(val, (list, tuple)):
+            if len(val) == 3 and isinstance(val[0], (int, float, np.number)):
+                return np.broadcast_to(np.asarray(val, dtype=np.float32), (n, 3)), None
+            m = min(n, len(val))
+            if m == 0:
+                return np.empty((0, 3), dtype=np.float32), 0
+            return np.asarray(val[:m], dtype=np.float32).reshape(m, 3), m
+        arr = np.asarray(val, dtype=np.float32)
+        if arr.ndim == 1:
+            return np.broadcast_to(arr, (n, 3)), None
+        m = min(n, len(arr))
+        return arr[:m], m
+
+    @staticmethod
+    def _to_mat3_array(val, n):
+        if isinstance(val, glm.mat3):
+            return np.broadcast_to(np.array(val, dtype=np.float32), (n, 3, 3)), None
+        if isinstance(val, np.ndarray):
+            arr = np.asarray(val, dtype=np.float32)
+            if arr.ndim == 2:
+                return np.broadcast_to(arr, (n, 3, 3)), None
+            m = min(n, len(arr))
+            return arr[:m], m
+        if isinstance(val, (list, tuple)):
+            m = min(n, len(val))
+            if m == 0:
+                return np.empty((0, 3, 3), dtype=np.float32), 0
+            return np.array([np.asarray(x, dtype=np.float32) for x in val[:m]], dtype=np.float32).reshape(m, 3, 3), m
+        arr = np.asarray(val, dtype=np.float32)
+        if arr.ndim == 2:
+            return np.broadcast_to(arr, (n, 3, 3)), None
+        m = min(n, len(arr))
+        return arr[:m], m
+
+    @staticmethod
+    def _build_instance_matrices(option: RenderOptions) -> np.ndarray:
+        n = option._instance_num
+        pos, p_cnt = Render._to_vec3_array(option._position, n)
+        rot, r_cnt = Render._to_mat3_array(option._orientation, n)
+        scl, s_cnt = Render._to_vec3_array(option._scale, n)
+
+        counts = [c for c in (p_cnt, r_cnt, s_cnt) if c is not None]
+        count = min(counts) if counts else n
+        if count <= 0:
+            return np.empty((0, 4, 4), dtype=np.float32)
+
+        pos = pos[:count]
+        rot = rot[:count]
+        scl = scl[:count]
+
+        mats = np.zeros((count, 4, 4), dtype=np.float32)
+        mats[:, :3, :3] = rot.swapaxes(-1, -2) * scl[:, :, None]
+        mats[:, 3, :3] = pos
+        mats[:, 3, 3] = 1.0
+        return mats
 
     @staticmethod
     def initialize_shaders():
         Render.primitive_shader = core.Shader("vert.vs", "frag.fs")
-        Render.lbs_shader       = core.Shader("lbs.vs", "frag.fs")
+        Render.lbs_shader       = Render.primitive_shader
         Render.text_shader      = core.Shader("text.vs", "text.fs")
         Render.cubemap_shader   = core.Shader("cubemap.vs", "cubemap.fs")
         Render.shadow_shader    = core.Shader("shadow.vs", "shadow.fs")
         Render.equirect_shader  = core.Shader("equirect.vs", "equirect.fs")
 
-        # shadow map
+        # shadow map & UBO
         Render.shadowmap_fbo, Render.shadowmap_texture_id = TextureLoader.generate_shadow_buffer()
+        Render._ensure_scene_ubo()
 
         # irradiance map
         Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
@@ -89,7 +189,6 @@ class Render:
         # list of all shaders
         Render.shaders = [
             Render.primitive_shader,
-            Render.lbs_shader,
             Render.shadow_shader,
             Render.text_shader,
             Render.cubemap_shader,
@@ -178,19 +277,15 @@ class Render:
     def skeleton(pose: Pose, render_mode="pbr"):
         skel = pose._skeleton
         skeleton_xforms = pose._skeleton_xforms
+        n_bones = skel.num_joints - 1
 
-        ro = Render.pyramid(radius=1, height=1, render_mode=render_mode).instance_num(skel.num_joints - 1)
-
-        positions, orientations, scales = [], [], []
-        for idx, joint in enumerate(skel.joints[1:]):
-            positions.append(glm.vec3(skeleton_xforms[idx, :3, 3].ravel()))
-            orientations.append(glm.mat3(*skeleton_xforms[idx, :3, :3].T.ravel()))
-
-            bone_len = np.linalg.norm(joint.local_pos)
-            radius = max(min(bone_len, 1), 0.1) * 0.1
-            scales.append(glm.vec3(radius, bone_len, radius))
-        
-        ro.position(positions).orientation(orientations).scale(scales).albedo([0, 1, 1]).color_mode(True)
+        ro = Render.pyramid(radius=1, height=1, render_mode=render_mode).instance_num(n_bones)
+        if n_bones > 0:
+            local_lens = np.linalg.norm(skel._local_pos[1:], axis=-1)
+            radii = np.clip(local_lens, 0.1, 1.0) * 0.1
+            scales = np.column_stack((radii, local_lens, radii)).astype(np.float32)
+            ro.position(skeleton_xforms[:, :3, 3]).orientation(skeleton_xforms[:, :3, :3]).scale(scales)
+        ro.albedo([0, 1, 1]).color_mode(True)
 
         return ro
 
@@ -229,8 +324,10 @@ class Render:
 
     @staticmethod
     def _upload_transform(option: RenderOptions, shader: core.Shader):
+        shader.set_bool("uIsSkinned", option._use_skinning)
         if option._use_skinning:
             shader.set_multiple_mat4("uLbsJoints", option._buffer_xforms)
+            option._draw_instance_count = 1
         else:
             shader.set_int("uInstanceNum", option._instance_num)
             if option._instance_num == 1:
@@ -238,22 +335,22 @@ class Render:
                 R = glm.mat4(option._orientation)
                 S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
                 shader.set_mat4("uModel", T * R * S)
+                option._draw_instance_count = 1
             else:
-                instance_transforms = [
-                    glm.translate(glm.mat4(1.0), glm.vec3(option._position[i]))
-                    * glm.mat4(option._orientation[i])
-                    * glm.scale(glm.mat4(1.0), glm.vec3(option._scale[i]))
-                    for i in range(min(option._instance_num, len(option._position)))
-                ]
-                shader.set_multiple_mat4("uInstanceModel", instance_transforms)
+                mats = Render._build_instance_matrices(option)
+                Render._upload_instance_matrices(mats)
+                option._draw_instance_count = len(mats)
 
     @staticmethod
     def _draw_vao(option: RenderOptions):
+        count = getattr(option, "_draw_instance_count", option._instance_num)
+        if count <= 0:
+            return
         glBindVertexArray(option._vao.id)
         if option._instance_num == 1:
             glDrawElements(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None)
         else:
-            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, option._instance_num)
+            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, count)
         glBindVertexArray(0)
 
     @staticmethod
@@ -267,28 +364,7 @@ class Render:
 
         # update shading mode
         shader.set_bool("uPBR", pbr)
-        
-        # update view
-        if shader.is_view_updated is False:
-            # camera
-            shader.set_mat4("uPV",                Render.render_info.cam_projection * Render.render_info.cam_view)
-            shader.set_vec3("uViewPosition",      Render.render_info.cam_position)
 
-            # lights
-            light_num = min(len(Render.render_info.light_vectors), MAX_LIGHT_NUM)
-            for i in range(light_num):
-                shader.set_vec4(f"uLight[{i}].vector",      Render.render_info.light_vectors[i])
-                shader.set_vec3(f"uLight[{i}].color",       Render.render_info.light_colors[i])
-                shader.set_vec3(f"uLight[{i}].attenuation", Render.render_info.light_attenuations[i])
-            shader.set_mat4("uLightSpaceMatrix",  Render.render_info.light_matrix)
-            shader.set_int("uLightNum", light_num)
-
-            # sky color
-            shader.set_vec3("uSkyColor",          Render.render_info.sky_color.xyz)
-
-            # update flag
-            shader.is_view_updated = True
-        
         # update model
         Render._upload_transform(option, shader)
 
@@ -372,14 +448,8 @@ class Render:
             return
         if Render.render_mode != RenderMode.eSHADOW:
             return
-        
+
         shader.use()
-
-        if not shader.is_view_updated:
-            shader.set_mat4("uLightSpaceMatrix", Render.render_info.light_matrix)
-            shader.is_view_updated = True
-
-        shader.set_bool("uIsSkinned", option._use_skinning)
         Render._upload_transform(option, shader)
 
         # final rendering
@@ -512,11 +582,39 @@ class Render:
 
         for s in Render.shaders:
             s.is_view_updated = False
+
+        Render._ensure_scene_ubo()
+        ubo_data = Render._scene_ubo_data
+        ubo_data.fill(0.0)
+        pv = Render.render_info.cam_projection * Render.render_info.cam_view
+        ubo_data[0:16] = np.array(pv, dtype=np.float32).T.ravel()
+        ubo_data[16:32] = np.array(Render.render_info.light_matrix, dtype=np.float32).T.ravel()
+        cp = Render.render_info.cam_position
+        ubo_data[32], ubo_data[33], ubo_data[34] = cp.x, cp.y, cp.z
+        sc = Render.render_info.sky_color
+        light_num = min(len(Render.render_info.light_vectors), MAX_LIGHT_NUM)
+        ubo_data[36], ubo_data[37], ubo_data[38], ubo_data[39] = sc.x, sc.y, sc.z, float(light_num)
+        for i in range(light_num):
+            lv = Render.render_info.light_vectors[i]
+            lc = Render.render_info.light_colors[i]
+            la = Render.render_info.light_attenuations[i]
+            v_off = 40 + 4 * i
+            c_off = 56 + 4 * i
+            a_off = 72 + 4 * i
+            ubo_data[v_off], ubo_data[v_off + 1], ubo_data[v_off + 2], ubo_data[v_off + 3] = lv.x, lv.y, lv.z, lv.w
+            ubo_data[c_off], ubo_data[c_off + 1], ubo_data[c_off + 2] = lc.x, lc.y, lc.z
+            ubo_data[a_off], ubo_data[a_off + 1], ubo_data[a_off + 2] = la.x, la.y, la.z
+
+        glBindBuffer(GL_UNIFORM_BUFFER, Render._scene_ubo)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, ubo_data.nbytes, ubo_data)
+        glBindBuffer(GL_UNIFORM_BUFFER, 0)
     
     @staticmethod
     def clear():
         glBindVertexArray(0)
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glBindBuffer(GL_UNIFORM_BUFFER, 0)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0)
         glUseProgram(0)
 
         for vao in Render.vao_cache.values():
@@ -540,6 +638,17 @@ class Render:
         if Render.shadowmap_texture_id:
             glDeleteTextures([int(Render.shadowmap_texture_id)])
             Render.shadowmap_texture_id = None
+
+        bufs = []
+        if Render._scene_ubo:
+            bufs.append(int(Render._scene_ubo))
+            Render._scene_ubo = None
+        if Render._instance_ssbo:
+            bufs.append(int(Render._instance_ssbo))
+            Render._instance_ssbo = None
+            Render._instance_ssbo_capacity = 0
+        if bufs:
+            glDeleteBuffers(len(bufs), bufs)
 
         for shader in Render.shaders:
             if shader is not None:
@@ -764,14 +873,7 @@ class RenderOptions:
         return self
     
     def instance_num(self, num):
-        # NOTE: This function must be called only once
-        if num > MAX_INSTANCE_NUM:
-            print(f"Instance number exceeds the limit: {num} > {MAX_INSTANCE_NUM}")
-
-        self._instance_num = min(max(num, 1), MAX_INSTANCE_NUM)
-        self._position = [glm.vec3(self._position) for _ in range(self._instance_num)]
-        self._orientation = [glm.mat3(self._orientation) for _ in range(self._instance_num)]
-        self._scale = [glm.vec3(self._scale) for _ in range(self._instance_num)]
+        self._instance_num = max(int(num), 1)
         return self
 
 """ Multiple rendering options for a primitive """

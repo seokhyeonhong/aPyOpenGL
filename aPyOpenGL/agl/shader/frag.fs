@@ -33,7 +33,16 @@ uniform float       uGridWidth;
 uniform float       uGridInterval;
 uniform bool        uDebug;
 
-uniform vec3        uSkyColor;
+layout(std140, binding = 0) uniform SceneUBO
+{
+    mat4 uPV;
+    mat4 uLightSpaceMatrix;
+    vec4 uViewPosition;
+    vec4 uSkyColor_LightNum;
+    vec4 uLightVector[4];
+    vec4 uLightColor[4];
+    vec4 uLightAttenuation[4];
+};
 
 // --------------------------------------------
 // material structure
@@ -73,13 +82,6 @@ struct Light
     vec3 color;
     vec3 attenuation; // attenuation coefficients
 };
-uniform Light uLight[MAX_LIGHT_NUM];
-uniform int   uLightNum;
-
-// --------------------------------------------
-// camera position
-// --------------------------------------------
-uniform vec3 uViewPosition;
 
 // --------------------------------------------
 // constants
@@ -429,9 +431,12 @@ void main()
     float ao        = uMaterial[fMaterialID].ao;
 
     // normal and view direction
+    vec3 viewPos = uViewPosition.xyz;
     vec3 N = normalize(fNormal);
-    vec3 V = normalize(uViewPosition - fPosition);
+    vec3 V = normalize(viewPos - fPosition);
     mat3 fTBN = mat3(fTangent, fBitangent, fNormal);
+    int lightNum = int(uSkyColor_LightNum.w + 0.5f);
+    vec3 skyColor = uSkyColor_LightNum.rgb;
 
     // Textures --------------------------------------------
     // displacement
@@ -485,9 +490,9 @@ void main()
 
     // shadow
     float shadow = 0.0f;
-    if (uLightNum > 0 && (!uColorMode || uIsFloor))
+    if (lightNum > 0 && (!uColorMode || uIsFloor))
     {
-        vec3 lightVec = uLight[0].vector.w == 1.0f ? normalize(uLight[0].vector.xyz - fPosition) : normalize(-uLight[0].vector.xyz);
+        vec3 lightVec = uLightVector[0].w == 1.0f ? normalize(uLightVector[0].xyz - fPosition) : normalize(-uLightVector[0].xyz);
         shadow = Shadow(fPosLightSpace, lightVec, uShadowMap);
     }
 
@@ -501,9 +506,10 @@ void main()
     else if (uPBR)
     {
         vec3 Lo = vec3(0.0f);
-        for (int i = 0; i < uLightNum; ++i)
+        for (int i = 0; i < lightNum; ++i)
         {
-            Lo += CookTorranceBRDF(N, V, albedo, metallic, roughness, ao, uLight[i]);
+            Light light = Light(uLightVector[i], uLightColor[i].rgb, uLightAttenuation[i].xyz);
+            Lo += CookTorranceBRDF(N, V, albedo, metallic, roughness, ao, light);
         }
 
         vec3 F0 = mix(vec3(0.04f), albedo, metallic);
@@ -520,11 +526,12 @@ void main()
     else
     {
         vec3 Lo = vec3(0.0f);
-        for (int i = 0; i < uLightNum; ++i)
+        for (int i = 0; i < lightNum; ++i)
         {
-            vec3 L = uLight[i].vector.w == 1.0f ? normalize(uLight[i].vector.xyz - fPosition) : normalize(-uLight[i].vector.xyz);
+            Light light = Light(uLightVector[i], uLightColor[i].rgb, uLightAttenuation[i].xyz);
+            vec3 L = light.vector.w == 1.0f ? normalize(light.vector.xyz - fPosition) : normalize(-light.vector.xyz);
 
-            Lo += BlinnPhong(albedo, N, V, L, uLight[i], uMaterial[fMaterialID]);
+            Lo += BlinnPhong(albedo, N, V, L, light, uMaterial[fMaterialID]);
         }
         vec3 ambient = vec3(0.03f) * albedo * ao;
         color = ambient + (1.0f - shadow) * Lo;
@@ -559,8 +566,8 @@ void main()
     color = ACESFilmicToneMapping(color);
 
     // fog
-    float D = length(uViewPosition - fPosition);
-    vec3 fogColor = uSkyColor;
+    float D = length(viewPos - fPosition);
+    vec3 fogColor = skyColor;
     float fogFactor = 1.0f - min(exp(-D * 0.03f + 1.5f), 1.0f);
     color = mix(color, fogColor, fogFactor);
 
