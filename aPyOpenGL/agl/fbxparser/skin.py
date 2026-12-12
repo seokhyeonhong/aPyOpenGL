@@ -1,5 +1,6 @@
 import fbx
 import glm
+import numpy as np
 
 from .parser import SkinningData
 
@@ -23,13 +24,9 @@ def get_skinning(skinning_data: SkinningData, geometry, control_idx_to_vertex_id
     if skin_count == 0:
         return False
     
-    skinning_data.joint_indices1 = [glm.ivec4(-1) for _ in range(vertex_num)]
-    skinning_data.joint_weights1 = [glm.vec4(0.0) for _ in range(vertex_num)]
-    skinning_data.joint_indices2 = [glm.ivec4(-1) for _ in range(vertex_num)]
-    skinning_data.joint_weights2 = [glm.vec4(0.0) for _ in range(vertex_num)]
-
-    vertex_skinning_count = [0 for _ in range(vertex_num)]
-    vertex_skinning_weight_sum = [0.0 for _ in range(vertex_num)]
+    joint_indices = np.full((vertex_num, 8), -1, dtype=np.int32)
+    joint_weights = np.zeros((vertex_num, 8), dtype=np.float32)
+    vertex_skinning_count = np.zeros(vertex_num, dtype=np.int32)
     overflow_count = 0
 
     for i in range(skin_count):
@@ -60,6 +57,8 @@ def get_skinning(skinning_data: SkinningData, geometry, control_idx_to_vertex_id
             indices = cluster.GetControlPointIndices()
             weights = cluster.GetControlPointWeights()
 
+            v_ids = []
+            v_ws = []
             for k in range(idx_count):
                 control_point_idx = indices[k]
                 vertex_weight = float(weights[k])
@@ -68,19 +67,31 @@ def get_skinning(skinning_data: SkinningData, geometry, control_idx_to_vertex_id
                     print(f"Warning: Vertex not found at control point {control_point_idx}")
                     continue
                 for vertex_idx in vertex_indices:
-                    cnt = vertex_skinning_count[vertex_idx]
-                    if cnt < 4:
-                        skinning_data.joint_indices1[vertex_idx][cnt] = joint_idx
-                        skinning_data.joint_weights1[vertex_idx][cnt] = vertex_weight
-                    elif cnt < 8:
-                        skinning_data.joint_indices2[vertex_idx][cnt - 4] = joint_idx
-                        skinning_data.joint_weights2[vertex_idx][cnt - 4] = vertex_weight
-                    else:
-                        overflow_count += 1
-                        continue
+                    v_ids.append(vertex_idx)
+                    v_ws.append(vertex_weight)
 
-                    vertex_skinning_weight_sum[vertex_idx] += vertex_weight
-                    vertex_skinning_count[vertex_idx] += 1
+            if v_ids:
+                if len(v_ids) == len(set(v_ids)):
+                    vv = np.asarray(v_ids, dtype=np.intp)
+                    ww = np.asarray(v_ws, dtype=np.float32)
+                    cc = vertex_skinning_count[vv]
+                    valid = cc < 8
+                    overflow_count += len(vv) - int(np.count_nonzero(valid))
+                    if np.any(valid):
+                        vv_v = vv[valid]
+                        cc_v = cc[valid]
+                        joint_indices[vv_v, cc_v] = joint_idx
+                        joint_weights[vv_v, cc_v] = ww[valid]
+                        vertex_skinning_count[vv_v] = cc_v + 1
+                else:
+                    for vertex_idx, vertex_weight in zip(v_ids, v_ws):
+                        cnt = int(vertex_skinning_count[vertex_idx])
+                        if cnt < 8:
+                            joint_indices[vertex_idx, cnt] = joint_idx
+                            joint_weights[vertex_idx, cnt] = vertex_weight
+                            vertex_skinning_count[vertex_idx] = cnt + 1
+                        else:
+                            overflow_count += 1
 
             if is_new_joint:
                 # global initial transform of the geometry node that contains the link node
@@ -96,10 +107,14 @@ def get_skinning(skinning_data: SkinningData, geometry, control_idx_to_vertex_id
     if overflow_count > 0:
         print(f"Warning: Too many skinning weights ({overflow_count} skipped)")
 
-    for i in range(vertex_num):
-        w_sum = vertex_skinning_weight_sum[i]
-        if w_sum > 0.0:
-            skinning_data.joint_weights1[i] /= w_sum
-            skinning_data.joint_weights2[i] /= w_sum
+    w_sum = joint_weights.sum(axis=1, keepdims=True, dtype=np.float64)
+    nonzero = w_sum[:, 0] > 0.0
+    if np.any(nonzero):
+        joint_weights[nonzero] = (joint_weights[nonzero].astype(np.float64) / w_sum[nonzero]).astype(np.float32)
+
+    skinning_data.joint_indices1 = np.ascontiguousarray(joint_indices[:, :4])
+    skinning_data.joint_weights1 = np.ascontiguousarray(joint_weights[:, :4])
+    skinning_data.joint_indices2 = np.ascontiguousarray(joint_indices[:, 4:])
+    skinning_data.joint_weights2 = np.ascontiguousarray(joint_weights[:, 4:])
 
     return True
