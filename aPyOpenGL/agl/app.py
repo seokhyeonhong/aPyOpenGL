@@ -4,6 +4,10 @@ from OpenGL.GL import *
 import glfw
 import os
 import datetime
+import queue
+import shutil
+import subprocess
+import threading
 import cv2
 import numpy as np
 import time
@@ -13,6 +17,105 @@ from .light  import DirectionalLight
 from .render import Render
 from .ui     import UI
 from .const  import MAX_LIGHT_NUM
+
+
+def _find_ffmpeg():
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if ffmpeg_exe:
+        return ffmpeg_exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+class _VideoRecorder:
+    def __init__(self, path, fps, width, height, crf=16, preset="fast", max_queue=12):
+        self.path = path
+        self.fps = fps
+        self.width = int(width)
+        self.height = int(height)
+        self.frame_count = 0
+        self._error = None
+        self._queue = queue.Queue(maxsize=max_queue)
+        self._proc = None
+        self._writer = None
+
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+        ffmpeg_exe = _find_ffmpeg()
+        if ffmpeg_exe is not None:
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-f", "rawvideo",
+                "-vcodec", "rawvideo",
+                "-pix_fmt", "rgb24",
+                "-s", f"{self.width}x{self.height}",
+                "-r", str(fps),
+                "-i", "-",
+                "-an",
+                "-c:v", "libx264",
+                "-preset", preset,
+                "-crf", str(crf),
+                "-pix_fmt", "yuv420p",
+                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-movflags", "+faststart",
+                path,
+            ]
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            self._writer = cv2.VideoWriter(
+                path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (self.width, self.height)
+            )
+
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def _worker(self):
+        try:
+            while True:
+                frame = self._queue.get()
+                if frame is None:
+                    break
+                if frame.shape[1] != self.width or frame.shape[0] != self.height:
+                    frame = cv2.resize(frame, (self.width, self.height))
+                if not frame.flags["C_CONTIGUOUS"]:
+                    frame = np.ascontiguousarray(frame)
+                if self._proc is not None:
+                    self._proc.stdin.write(memoryview(frame.view(np.uint8).ravel()))
+                else:
+                    self._writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+        except Exception as exc:
+            self._error = exc
+
+    def write(self, frame_rgb):
+        if self._error is not None:
+            raise self._error
+        self._queue.put(frame_rgb)
+        self.frame_count += 1
+
+    def close(self):
+        self._queue.put(None)
+        self._thread.join()
+        if self._proc is not None:
+            if self._proc.stdin and not self._proc.stdin.closed:
+                self._proc.stdin.close()
+            ret = self._proc.wait()
+            if ret != 0 and self._error is None:
+                raise RuntimeError(f"ffmpeg failed with exit code {ret}")
+        elif self._writer is not None:
+            self._writer.release()
+        if self._error is not None:
+            raise self._error
+        return self.path, self.frame_count
 
 """ Base class for all applications """
 class App:
@@ -48,6 +151,9 @@ class App:
         # capture
         self.captures = []
         self.record_mode = App.RecordMode.eNONE
+        self._video_recorder = None
+        self._record_first_frame = False
+        self.last_video_path = None
 
         # render fps
         self.start_time = 0
@@ -139,17 +245,19 @@ class App:
             else:
                 glfw.set_time(self.frame / self.fps)
         else:
-            self.frame = int(glfw.get_time() * self.fps)
-            if self.frame - self.prev_frame > 1:
+            if self._record_first_frame:
+                self._record_first_frame = False
+            else:
                 self.frame = self.prev_frame + 1
-                glfw.set_time(self.frame / self.fps)
+            glfw.set_time(self.frame / self.fps)
 
     def late_update(self):
         # capture video
         if self.record_mode != App.RecordMode.eNONE:
-            if (self.frame - self.prev_frame) == 1:
-                self.captures.append(self.capture_screen())
-                
+            if self._video_recorder is None:
+                self.start_video()
+            self._video_recorder.write(self.capture_screen())
+
         # update previous frame
         self.prev_frame = self.frame
 
@@ -175,7 +283,8 @@ class App:
         self.ui.render(self.render_ui)
     
     def terminate(self):
-        pass
+        if self._video_recorder is not None:
+            self.save_video()
 
     """ Callback functions for glfw and camera control """
     def key_callback(self, window, key, scancode, action, mods):
@@ -200,9 +309,8 @@ class App:
         elif key == glfw.KEY_F6:
             if self.record_mode == App.RecordMode.eSECTION_TO_VID:
                 self.save_video()
-                self.record_mode = App.RecordMode.eNONE
             elif self.record_mode == App.RecordMode.eNONE:
-                self.record_mode = App.RecordMode.eSECTION_TO_VID
+                self.start_video()
 
         # ui
         elif key == glfw.KEY_F12:
@@ -283,24 +391,51 @@ class App:
         image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
         cv2.imwrite(image_path, image)
     
+    def start_video(self, video_path=None):
+        if self._video_recorder is not None:
+            return self._video_recorder.path
+
+        if video_path is None:
+            video_dir = os.path.join(self.capture_path, "videos")
+            os.makedirs(video_dir, exist_ok=True)
+            video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
+
+        self._video_recorder = _VideoRecorder(video_path, self.fps, self.width, self.height)
+        self._record_first_frame = True
+        self.record_mode = App.RecordMode.eSECTION_TO_VID
+        return video_path
+
     def save_video(self):
-        # path setup
+        if self._video_recorder is not None:
+            path, count = self._video_recorder.close()
+            self._video_recorder = None
+            self.record_mode = App.RecordMode.eNONE
+            self.last_video_path = path
+            glfw.set_time(self.frame / self.fps)
+            print(f"Saved video ({count} frames): {path}")
+            return path
+
+        if not self.captures:
+            self.record_mode = App.RecordMode.eNONE
+            return None
+
         video_dir = os.path.join(self.capture_path, "videos")
         os.makedirs(video_dir, exist_ok=True)
         video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
 
-        # save video
-        video = cv2.VideoWriter(video_path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (self.width, self.height))
+        rec = _VideoRecorder(video_path, self.fps, self.width, self.height)
         for capture in self.captures:
-            image = cv2.cvtColor(capture, cv2.COLOR_RGB2BGR)
-            image = cv2.resize(image, (self.width, self.height))
-            video.write(image)
-        video.release()
-
-        # clean cache
+            rec.write(capture)
+        path, count = rec.close()
         self.captures = []
-
+        self.record_mode = App.RecordMode.eNONE
+        self.last_video_path = path
         glfw.set_time(self.frame / self.fps)
+        print(f"Saved video ({count} frames): {path}")
+        return path
+
+    def stop_video(self):
+        return self.save_video()
     
     """ UI functions """
     def process_inputs(self):
