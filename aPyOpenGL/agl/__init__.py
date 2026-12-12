@@ -9,6 +9,7 @@ from .light       import Light
 from .material    import Material
 from .model       import Model
 from .motion      import Joint, Skeleton, Pose, Motion
+from .offscreen   import OffscreenFBO
 from .render      import Render
 from .texture     import TextureType
 

@@ -14,7 +14,8 @@ import time
 
 from .camera import Camera
 from .light  import DirectionalLight
-from .render import Render
+from .offscreen import OffscreenFBO
+from .render import Render, RenderMode
 from .ui     import UI
 from .const  import MAX_LIGHT_NUM
 
@@ -154,6 +155,8 @@ class App:
         self._video_recorder = None
         self._record_first_frame = False
         self.last_video_path = None
+        self._started = False
+        self._offscreen_fbo = None
 
         # render fps
         self.start_time = 0
@@ -202,7 +205,7 @@ class App:
         
         # global OpenGL state
         glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
 
         glEnable(GL_DEPTH_TEST)
         glDepthFunc(GL_LEQUAL)
@@ -225,6 +228,7 @@ class App:
 
     """ Cotinue on these methods to add custom rendering scripts """
     def start(self):
+        self._started = True
         # render options
         self.grid = Render.plane(200, 200).albedo(0.2).floor(True)
         self.axis = Render.axis()
@@ -285,6 +289,9 @@ class App:
     def terminate(self):
         if self._video_recorder is not None:
             self.save_video()
+        if self._offscreen_fbo is not None:
+            self._offscreen_fbo.clear()
+            self._offscreen_fbo = None
 
     """ Callback functions for glfw and camera control """
     def key_callback(self, window, key, scancode, action, mods):
@@ -383,13 +390,107 @@ class App:
         pixels = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 3)
         return np.flip(pixels, axis=0).copy()
     
-    def save_image(self, image):
-        image_dir = os.path.join(self.capture_path, "images")
-        os.makedirs(image_dir, exist_ok=True)
-        
-        image_path = os.path.join(image_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".png")
-        image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
-        cv2.imwrite(image_path, image)
+    def save_image(self, image, image_path=None):
+        if image_path is None:
+            image_dir = os.path.join(self.capture_path, "images")
+            os.makedirs(image_dir, exist_ok=True)
+            image_path = os.path.join(image_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".png")
+        else:
+            parent = os.path.dirname(os.path.abspath(image_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+
+        if image.ndim == 3 and image.shape[2] == 4:
+            out_img = cv2.cvtColor(image, cv2.COLOR_RGBA2BGRA)
+        else:
+            out_img = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+        cv2.imwrite(image_path, out_img)
+        return image_path
+
+    def _render_offscreen_frame(
+        self,
+        fbo,
+        transparent_bg=False,
+        include_text=False,
+        include_xray=True,
+    ):
+        orig_w, orig_h = self.width, self.height
+        prev_target = Render._target_fbo
+        w, h = fbo.width, fbo.height
+        self.width, self.height = w, h
+        fbo.bind()
+        try:
+            Render.update_render_view(self, w, h)
+            Render.begin_frame()
+            self.render()
+            Render.flush_shadow()
+
+            if transparent_bg:
+                glClearColor(0.0, 0.0, 0.0, 0.0)
+            else:
+                sky = Render.sky_color()
+                glClearColor(sky.x, sky.y, sky.z, sky.a)
+            Render.flush_scene(w, h)
+
+            if include_text:
+                Render.set_render_mode(RenderMode.eTEXT)
+                self.render_text()
+
+            if include_xray:
+                Render.set_render_mode(RenderMode.eDRAW)
+                glClear(GL_DEPTH_BUFFER_BIT)
+                self.render_xray()
+
+            return fbo.read_pixels(rgba=transparent_bg)
+        finally:
+            self.width, self.height = orig_w, orig_h
+            Render.set_target_fbo(prev_target)
+            if orig_w > 0 and orig_h > 0:
+                glViewport(0, 0, orig_w, orig_h)
+
+    def render_to_image(
+        self,
+        width=None,
+        height=None,
+        samples=4,
+        transparent_bg=False,
+        include_text=False,
+        include_xray=True,
+    ):
+        """Render the current scene into an offscreen MSAA FBO and return RGB/RGBA uint8 array."""
+        w = int(self.width if width is None else width)
+        h = int(self.height if height is None else height)
+        if self._offscreen_fbo is None:
+            self._offscreen_fbo = OffscreenFBO(w, h, samples=samples)
+        else:
+            self._offscreen_fbo.resize(w, h, samples=samples)
+        return self._render_offscreen_frame(
+            self._offscreen_fbo,
+            transparent_bg=transparent_bg,
+            include_text=include_text,
+            include_xray=include_xray,
+        )
+
+    def save_highres_image(
+        self,
+        path=None,
+        width=None,
+        height=None,
+        samples=4,
+        transparent_bg=False,
+        include_text=False,
+        include_xray=True,
+    ):
+        """Render the current scene at arbitrary resolution (e.g. 4K / RGBA) and save to PNG."""
+        img = self.render_to_image(
+            width=width,
+            height=height,
+            samples=samples,
+            transparent_bg=transparent_bg,
+            include_text=include_text,
+            include_xray=include_xray,
+        )
+        return self.save_image(img, image_path=path)
     
     def start_video(self, video_path=None):
         if self._video_recorder is not None:

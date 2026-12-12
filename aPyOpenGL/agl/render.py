@@ -256,7 +256,15 @@ class Render:
     _debug_vbo_capacity = 0
     _global_polygon_mode = GL_FILL
     _line_width_range = None
+    _target_fbo = 0
     _queue = []
+
+    @staticmethod
+    def set_target_fbo(fbo_id):
+        """Bind default framebuffer (0) or an offscreen FBO as the active scene target."""
+        Render._target_fbo = int(fbo_id) if fbo_id else 0
+        if Render.render_mode != RenderMode.eSHADOW:
+            glBindFramebuffer(GL_FRAMEBUFFER, Render._target_fbo)
 
     @staticmethod
     def set_polygon_mode(mode):
@@ -493,7 +501,7 @@ class Render:
         if mode == RenderMode.eSHADOW:
             glBindFramebuffer(GL_FRAMEBUFFER, Render.shadowmap_fbo)
         else:
-            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, Render._target_fbo)
         Render.render_mode = mode
 
     @staticmethod
@@ -1010,6 +1018,7 @@ class Render:
 
         if Render.irradiance_map is None:
             Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
+            glBindFramebuffer(GL_FRAMEBUFFER, Render._target_fbo)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
         glActiveTexture(GL_TEXTURE1)
@@ -1275,6 +1284,7 @@ class Render:
     @staticmethod
     def clear():
         Render._queue = []
+        Render._target_fbo = 0
         glBindVertexArray(0)
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glBindBuffer(GL_UNIFORM_BUFFER, 0)
