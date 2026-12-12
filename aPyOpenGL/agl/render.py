@@ -31,6 +31,120 @@ class RenderMode(Enum):
     eDRAW   = 0
     eSHADOW = 1
     eTEXT   = 2
+    eQUEUE  = 3
+
+
+class _DrawItem:
+    __slots__ = (
+        "vao",
+        "shader",
+        "shadow_shader",
+        "draw_func",
+        "shadow_func",
+        "pbr",
+        "use_skinning",
+        "instance_num",
+        "draw_instance_count",
+        "model_mat",
+        "instance_mats",
+        "buffer_xforms",
+        "materials_snap",
+        "is_transparent",
+        "sort_pos",
+        "is_floor",
+        "grid_color",
+        "grid_width",
+        "grid_interval",
+        "color_mode",
+        "uv_repeat",
+        "disp_scale",
+        "background_intensity",
+        "cubemap_tex_id",
+        "option_ref",
+    )
+
+    def __init__(self, option: RenderOptions):
+        self.vao = option._vao
+        self.shader = option._shader
+        self.shadow_shader = option._shadow_shader
+        self.draw_func = option._draw_func
+        self.shadow_func = option._shadow_func
+        self.pbr = (
+            option._draw_func.keywords.get("pbr", True)
+            if isinstance(option._draw_func, functools.partial)
+            else True
+        )
+
+        self.use_skinning = option._use_skinning
+        self.instance_num = option._instance_num
+        self.cubemap_tex_id = option._cubemap.texture_id if option._draw_func == Render.draw_cubemap else 0
+
+        if self.use_skinning:
+            bx = option._buffer_xforms
+            self.buffer_xforms = bx.copy() if isinstance(bx, np.ndarray) else list(bx)
+            self.model_mat = None
+            self.instance_mats = None
+            self.draw_instance_count = 1
+            self.sort_pos = (
+                np.asarray(option._sort_center, dtype=np.float32).copy()
+                if option._sort_center is not None
+                else np.zeros(3, dtype=np.float32)
+            )
+        elif self.instance_num == 1:
+            T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
+            R = glm.mat4(option._orientation)
+            S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
+            self.model_mat = T * R * S
+            self.instance_mats = None
+            self.buffer_xforms = None
+            self.draw_instance_count = 1
+            p = option._position
+            self.sort_pos = np.array((p.x, p.y, p.z), dtype=np.float32)
+        else:
+            mats = Render._build_instance_matrices(option)
+            self.instance_mats = mats
+            self.model_mat = None
+            self.buffer_xforms = None
+            self.draw_instance_count = len(mats)
+            self.sort_pos = mats[:, 3, :3].mean(axis=0) if len(mats) > 0 else np.zeros(3, dtype=np.float32)
+
+        materials_snap = []
+        is_transparent = False
+        if self.cubemap_tex_id == 0:
+            num_materials = min(len(option._materials), MAX_MATERIAL_NUM)
+            for i in range(num_materials):
+                m = option._materials[i]
+                if m.alpha < 0.999:
+                    is_transparent = True
+                materials_snap.append((
+                    glm.vec4(m.albedo, m.alpha),
+                    m.metallic,
+                    m.roughness,
+                    m.ao,
+                    glm.vec3(m.diffuse),
+                    glm.vec3(m.specular),
+                    m.shininess,
+                    (
+                        m.albedo_map.texture_id,
+                        m.normal_map.texture_id,
+                        m.disp_map.texture_id,
+                        m.metallic_map.texture_id,
+                        m.roughness_map.texture_id,
+                        m.ao_map.texture_id,
+                    ),
+                ))
+        self.materials_snap = materials_snap
+        self.is_transparent = is_transparent
+
+        self.is_floor = option._is_floor
+        self.grid_color = glm.vec3(option._grid_color) if option._is_floor else option._grid_color
+        self.grid_width = option._grid_width
+        self.grid_interval = option._grid_interval
+        self.color_mode = option._color_mode
+        self.uv_repeat = option._uv_repeat
+        self.disp_scale = option._disp_scale
+        self.background_intensity = option._background_intensity
+        self.option_ref = option
 
 class RenderInfo:
     sky_color          = glm.vec4(1.0)
@@ -74,6 +188,7 @@ class Render:
     _scene_ubo_data = np.zeros(88, dtype=np.float32)
     _instance_ssbo = None
     _instance_ssbo_capacity = 0
+    _queue = []
 
     @staticmethod
     def _ensure_scene_ubo():
@@ -258,9 +373,10 @@ class Render:
         if mesh.use_skinning:
             ro = RenderOptions(mesh.mesh_gl.vao, Render.lbs_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
             ro.skinning(True).buffer_xforms(mesh.buffer)
+            ro._sort_center = mesh.world_center
         else:
             ro = RenderOptions(mesh.mesh_gl.vao, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
-        
+
         ro.materials(mesh.materials)
         return ro
 
@@ -342,16 +458,247 @@ class Render:
                 option._draw_instance_count = len(mats)
 
     @staticmethod
+    def begin_frame():
+        Render._queue = []
+        Render.render_mode = RenderMode.eQUEUE
+
+    @staticmethod
+    def enqueue(option: RenderOptions):
+        if option is None or option._shader is None:
+            return
+        Render._queue.append(_DrawItem(option))
+
+    @staticmethod
+    def _upload_item_transform(item: _DrawItem, shader: core.Shader):
+        shader.set_bool("uIsSkinned", item.use_skinning)
+        if item.use_skinning:
+            shader.set_multiple_mat4("uLbsJoints", item.buffer_xforms)
+        else:
+            shader.set_int("uInstanceNum", item.instance_num)
+            if item.instance_num == 1:
+                shader.set_mat4("uModel", item.model_mat)
+            else:
+                Render._upload_instance_matrices(item.instance_mats)
+
+    @staticmethod
+    def _draw_vao_raw(vao: core.VAO, instance_num: int, draw_count: int):
+        if draw_count <= 0:
+            return
+        glBindVertexArray(vao.id)
+        if instance_num == 1:
+            glDrawElements(GL_TRIANGLES, len(vao.indices), GL_UNSIGNED_INT, None)
+        else:
+            glDrawElementsInstanced(GL_TRIANGLES, len(vao.indices), GL_UNSIGNED_INT, None, draw_count)
+        glBindVertexArray(0)
+
+    @staticmethod
     def _draw_vao(option: RenderOptions):
         count = getattr(option, "_draw_instance_count", option._instance_num)
-        if count <= 0:
-            return
-        glBindVertexArray(option._vao.id)
-        if option._instance_num == 1:
-            glDrawElements(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None)
-        else:
-            glDrawElementsInstanced(GL_TRIANGLES, len(option._vao.indices), GL_UNSIGNED_INT, None, count)
-        glBindVertexArray(0)
+        Render._draw_vao_raw(option._vao, option._instance_num, count)
+
+    @staticmethod
+    def _bind_materials_and_draw(
+        shader: core.Shader,
+        vao: core.VAO,
+        instance_num: int,
+        draw_count: int,
+        pbr: bool,
+        bg_intensity: float,
+        materials_snap,
+        is_floor: bool,
+        grid_color,
+        grid_width: float,
+        grid_interval: float,
+        color_mode: bool,
+        uv_repeat,
+        disp_scale: float,
+        bind_global_textures: bool = True,
+    ):
+        if shader.is_texture_updated is False:
+            shader.set_int("uIrradianceMap", 0)
+            shader.set_int("uShadowMap", 1)
+            shader.set_multiple_int("uTextures", [i + 2 for i in range(MAX_MATERIAL_TEXTURES)])
+            shader.is_texture_updated = True
+
+        if bind_global_textures:
+            if Render.irradiance_map is None:
+                Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
+            glActiveTexture(GL_TEXTURE0)
+            glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
+            glActiveTexture(GL_TEXTURE1)
+            glBindTexture(GL_TEXTURE_2D, Render.shadowmap_texture_id)
+
+        shader.set_float("uIrradianceMapIntensity", bg_intensity)
+
+        texture_count = 0
+
+        def gl_set_texture(tex_id):
+            nonlocal texture_count
+            if tex_id == 0 or texture_count >= MAX_MATERIAL_TEXTURES:
+                return -1
+            idx_on_shader = texture_count
+            glActiveTexture(GL_TEXTURE2 + idx_on_shader)
+            glBindTexture(GL_TEXTURE_2D, tex_id)
+            texture_count += 1
+            return idx_on_shader
+
+        for i, mat in enumerate(materials_snap):
+            albedo_v4, metallic, roughness, ao, diffuse, specular, shininess, tids = mat
+            tex_id = glm.ivec3(
+                gl_set_texture(tids[0]),
+                gl_set_texture(tids[1]),
+                gl_set_texture(tids[2]),
+            )
+            if pbr:
+                pbr_tex_id = glm.ivec3(
+                    gl_set_texture(tids[3]),
+                    gl_set_texture(tids[4]),
+                    gl_set_texture(tids[5]),
+                )
+            else:
+                pbr_tex_id = glm.ivec3(-1)
+
+            shader.set_vec4(f"uMaterial[{i}].albedo", albedo_v4)
+            shader.set_ivec3(f"uMaterial[{i}].textureID", tex_id)
+            shader.set_ivec3(f"uMaterial[{i}].pbrTextureID", pbr_tex_id)
+
+            if pbr:
+                shader.set_float(f"uMaterial[{i}].metallic", metallic)
+                shader.set_float(f"uMaterial[{i}].roughness", roughness)
+                shader.set_float(f"uMaterial[{i}].ao", ao)
+            else:
+                shader.set_vec3(f"uMaterial[{i}].diffuse", diffuse)
+                shader.set_vec3(f"uMaterial[{i}].specular", specular)
+                shader.set_float(f"uMaterial[{i}].shininess", shininess)
+
+        shader.set_bool("uIsFloor", is_floor)
+        shader.set_vec3("uGridColor", grid_color)
+        shader.set_float("uGridWidth", grid_width)
+        shader.set_float("uGridInterval", grid_interval)
+
+        shader.set_bool("uColorMode", color_mode)
+        shader.set_vec2("uvScale", uv_repeat)
+        shader.set_float("uDispScale", disp_scale)
+
+        Render._draw_vao_raw(vao, instance_num, draw_count)
+
+    @staticmethod
+    def _draw_item_shadow(item: _DrawItem, active_shader):
+        if item.shadow_func is None or item.shadow_shader is None:
+            return active_shader
+        if item.shadow_func != Render.draw_shadow:
+            item.shadow_func(item.option_ref, item.shadow_shader)
+            return None
+        if item.shadow_shader is not active_shader:
+            item.shadow_shader.use()
+            active_shader = item.shadow_shader
+        Render._upload_item_transform(item, item.shadow_shader)
+        Render._draw_vao_raw(item.vao, item.instance_num, item.draw_instance_count)
+        return active_shader
+
+    @staticmethod
+    def _draw_item_color(item: _DrawItem, active_shader):
+        if item.cubemap_tex_id != 0:
+            if item.shader is not active_shader:
+                item.shader.use()
+                active_shader = item.shader
+            P = Render.render_info.cam_projection
+            V = glm.mat4(glm.mat3(Render.render_info.cam_view))
+            item.shader.set_mat4("PV", P * V)
+            item.shader.set_int("uSkybox", 0)
+            glActiveTexture(GL_TEXTURE0)
+            glBindTexture(GL_TEXTURE_CUBE_MAP, item.cubemap_tex_id)
+            glBindVertexArray(item.vao.id)
+            glDrawArrays(GL_TRIANGLES, 0, 36)
+            glBindVertexArray(0)
+            glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
+            return active_shader
+
+        if item.draw_func != Render.draw and not (
+            isinstance(item.draw_func, functools.partial) and item.draw_func.func == Render.draw
+        ):
+            item.draw_func(item.option_ref, item.shader)
+            return None
+
+        shader = item.shader
+        if shader is not active_shader:
+            shader.use()
+            active_shader = shader
+        shader.set_bool("uPBR", item.pbr)
+        Render._upload_item_transform(item, shader)
+        Render._bind_materials_and_draw(
+            shader,
+            item.vao,
+            item.instance_num,
+            item.draw_instance_count,
+            item.pbr,
+            item.background_intensity,
+            item.materials_snap,
+            item.is_floor,
+            item.grid_color,
+            item.grid_width,
+            item.grid_interval,
+            item.color_mode,
+            item.uv_repeat,
+            item.disp_scale,
+            bind_global_textures=False,
+        )
+        return active_shader
+
+    @staticmethod
+    def flush_shadow():
+        Render.set_render_mode(RenderMode.eSHADOW)
+        glViewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+        glClear(GL_DEPTH_BUFFER_BIT)
+        active_shader = None
+        glCullFace(GL_FRONT)
+        try:
+            for item in Render._queue:
+                active_shader = Render._draw_item_shadow(item, active_shader)
+        finally:
+            glCullFace(GL_BACK)
+
+    @staticmethod
+    def flush_scene(width, height):
+        Render.set_render_mode(RenderMode.eDRAW)
+        glViewport(0, 0, width, height)
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+        if Render.irradiance_map is None:
+            Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D, Render.shadowmap_texture_id)
+
+        cam_pos = Render.render_info.cam_position
+        cx, cy, cz = cam_pos.x, cam_pos.y, cam_pos.z
+        opaque = []
+        transparent = []
+        for item in Render._queue:
+            if item.is_transparent:
+                sp = item.sort_pos
+                dx = float(sp[0]) - cx
+                dy = float(sp[1]) - cy
+                dz = float(sp[2]) - cz
+                transparent.append((dx * dx + dy * dy + dz * dz, item))
+            else:
+                opaque.append(item)
+
+        active_shader = None
+        for item in opaque:
+            active_shader = Render._draw_item_color(item, active_shader)
+
+        if transparent:
+            transparent.sort(key=lambda pair: pair[0], reverse=True)
+            glDepthMask(GL_FALSE)
+            try:
+                for _, item in transparent:
+                    active_shader = Render._draw_item_color(item, active_shader)
+            finally:
+                glDepthMask(GL_TRUE)
+
+        Render._queue = []
 
     @staticmethod
     def draw(option: RenderOptions, shader: core.Shader, pbr=True):
@@ -361,86 +708,47 @@ class Render:
             return
 
         shader.use()
-
-        # update shading mode
         shader.set_bool("uPBR", pbr)
-
-        # update model
         Render._upload_transform(option, shader)
 
-        # texture indexing
-        if shader.is_texture_updated is False:
-            shader.set_int("uIrradianceMap", 0)
-            shader.set_int("uShadowMap", 1)
-            shader.set_multiple_int("uTextures", [i+2 for i in range(MAX_MATERIAL_TEXTURES)])
-            shader.is_texture_updated = True
-        
-        # set irradiance map
-        if Render.irradiance_map is None:
-            Render.irradiance_map = TextureLoader.load_irradiance_map(BACKGROUND_TEXTURE_FILE, Render.equirect_shader)
-        glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_CUBE_MAP, Render.irradiance_map.texture_id)
-        shader.set_float("uIrradianceMapIntensity", option._background_intensity)
-
-        # set shadow map
-        glActiveTexture(GL_TEXTURE1)
-        glBindTexture(GL_TEXTURE_2D, Render.shadowmap_texture_id)
-        
-        # material settings
         num_materials = min(len(option._materials), MAX_MATERIAL_NUM)
-        texture_count = 0
-
-        def gl_set_texture(tex_id):
-            nonlocal texture_count
-            if tex_id == 0 or texture_count >= MAX_MATERIAL_TEXTURES:
-                return -1
-
-            idx_on_shader = texture_count
-            glActiveTexture(GL_TEXTURE2 + idx_on_shader)
-            glBindTexture(GL_TEXTURE_2D, tex_id)
-            texture_count += 1
-            return idx_on_shader
-
-        for i in range(num_materials):
-            material = option._materials[i]
-            tex_id = glm.ivec3(
-                gl_set_texture(material.albedo_map.texture_id),
-                gl_set_texture(material.normal_map.texture_id),
-                gl_set_texture(material.disp_map.texture_id),
+        materials_snap = [
+            (
+                glm.vec4(m.albedo, m.alpha),
+                m.metallic,
+                m.roughness,
+                m.ao,
+                m.diffuse,
+                m.specular,
+                m.shininess,
+                (
+                    m.albedo_map.texture_id,
+                    m.normal_map.texture_id,
+                    m.disp_map.texture_id,
+                    m.metallic_map.texture_id,
+                    m.roughness_map.texture_id,
+                    m.ao_map.texture_id,
+                ),
             )
-            if pbr:
-                pbr_tex_id = glm.ivec3(
-                    gl_set_texture(material.metallic_map.texture_id),
-                    gl_set_texture(material.roughness_map.texture_id),
-                    gl_set_texture(material.ao_map.texture_id),
-                )
-            else:
-                pbr_tex_id = glm.ivec3(-1)
+            for m in option._materials[:num_materials]
+        ]
 
-            shader.set_vec4 (f"uMaterial[{i}].albedo",       glm.vec4(material.albedo, material.alpha))
-            shader.set_ivec3(f"uMaterial[{i}].textureID",    tex_id)
-            shader.set_ivec3(f"uMaterial[{i}].pbrTextureID", pbr_tex_id)
-
-            if pbr:
-                shader.set_float(f"uMaterial[{i}].metallic",  material.metallic)
-                shader.set_float(f"uMaterial[{i}].roughness", material.roughness)
-                shader.set_float(f"uMaterial[{i}].ao",        material.ao)
-            else:
-                shader.set_vec3 (f"uMaterial[{i}].diffuse",   material.diffuse)
-                shader.set_vec3 (f"uMaterial[{i}].specular",  material.specular)
-                shader.set_float(f"uMaterial[{i}].shininess", material.shininess)
-
-        shader.set_bool("uIsFloor",       option._is_floor)
-        shader.set_vec3("uGridColor",     option._grid_color)
-        shader.set_float("uGridWidth",    option._grid_width)
-        shader.set_float("uGridInterval", option._grid_interval)
-
-        shader.set_bool("uColorMode",  option._color_mode)
-        shader.set_vec2("uvScale",     option._uv_repeat)
-        shader.set_float("uDispScale", option._disp_scale)
-
-        # final rendering
-        Render._draw_vao(option)
+        Render._bind_materials_and_draw(
+            shader,
+            option._vao,
+            option._instance_num,
+            getattr(option, "_draw_instance_count", option._instance_num),
+            pbr,
+            option._background_intensity,
+            materials_snap,
+            option._is_floor,
+            option._grid_color,
+            option._grid_width,
+            option._grid_interval,
+            option._color_mode,
+            option._uv_repeat,
+            option._disp_scale,
+        )
 
     @staticmethod
     def draw_shadow(option: RenderOptions, shader: core.Shader):
@@ -611,6 +919,7 @@ class Render:
     
     @staticmethod
     def clear():
+        Render._queue = []
         glBindVertexArray(0)
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glBindBuffer(GL_UNIFORM_BUFFER, 0)
@@ -710,14 +1019,17 @@ class RenderOptions:
         self._draw_func     = draw_func
         self._shadow_func   = shadow_func
 
-        # instancing
+        # instancing & sorting
         self._instance_num  = 1
+        self._sort_center   = None
 
     def draw(self):
         if not self._visible:
             return
-        
-        if Render.render_mode == RenderMode.eSHADOW:
+
+        if Render.render_mode == RenderMode.eQUEUE:
+            Render.enqueue(self)
+        elif Render.render_mode == RenderMode.eSHADOW:
             if self._shadow_func is not None:
                 self._shadow_func(self, self._shadow_shader)
         else:
@@ -844,10 +1156,16 @@ class RenderOptions:
         self._line_space = line_space
         return self
     
-    def alpha(self, alpha, material_id=0):
-        mat = self._get_material(material_id)
-        if mat is not None:
-            mat.set_alpha(alpha)
+    def alpha(self, alpha, material_id=None):
+        if material_id is None:
+            if len(self._materials) == 0:
+                self._materials.append(Material())
+            for mat in self._materials:
+                mat.set_alpha(alpha)
+        else:
+            mat = self._get_material(material_id)
+            if mat is not None:
+                mat.set_alpha(alpha)
         return self
     
     def color_mode(self, color_mode):
@@ -867,6 +1185,9 @@ class RenderOptions:
         self._shadow_shader = Render.shadow_shader
         self._shadow_func = Render.draw_shadow
         return self
+
+    def cast_shadow(self, enabled=True):
+        return self.shadow() if enabled else self.no_shadow()
     
     def visible(self, visible):
         self._visible = visible
@@ -927,15 +1248,35 @@ class RenderOptionsVec:
         self.options[index].transform(position, orientation)
         return self
     
-    def alpha(self, alpha, material_id=0):
+    def alpha(self, alpha, material_id=None):
         for option in self.options:
             option.alpha(alpha, material_id)
         return self
-    
+
+    def albedo(self, color, material_id=None):
+        for option in self.options:
+            if material_id is None:
+                if len(option._materials) == 0:
+                    option.albedo(color, 0)
+                else:
+                    for mid in range(len(option._materials)):
+                        option.albedo(color, mid)
+            else:
+                option.albedo(color, material_id)
+        return self
+
     def no_shadow(self):
         for option in self.options:
             option.no_shadow()
         return self
+
+    def shadow(self):
+        for option in self.options:
+            option.shadow()
+        return self
+
+    def cast_shadow(self, enabled=True):
+        return self.shadow() if enabled else self.no_shadow()
 
     def update_skeleton(self, model: Model):
         """ Only used for Render.skeleton """
@@ -950,4 +1291,5 @@ class RenderOptionsVec:
         """ Only used for Render.model with skinning """
         for i in range(len(self.options)):
             self.options[i].buffer_xforms(model.meshes[i].buffer)
+            self.options[i]._sort_center = model.meshes[i].world_center
         return self

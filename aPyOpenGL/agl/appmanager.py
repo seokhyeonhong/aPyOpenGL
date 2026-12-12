@@ -47,17 +47,11 @@ class AppManager:
             # update camera & light
             Render.update_render_view(app, width, height)
 
-            # render shadow
-            Render.set_render_mode(RenderMode.eSHADOW)
-            glViewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
-            glClear(GL_DEPTH_BUFFER_BIT)
+            # collect scene once, then run shadow + opaque + sorted transparent passes
+            Render.begin_frame()
             app.render()
-
-            # render scene
-            Render.set_render_mode(RenderMode.eDRAW)
-            glViewport(0, 0, width, height)
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-            app.render()
+            Render.flush_shadow()
+            Render.flush_scene(width, height)
 
             # render text
             Render.set_render_mode(RenderMode.eTEXT)

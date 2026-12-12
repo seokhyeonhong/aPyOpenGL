@@ -23,6 +23,7 @@ class Mesh:
         self.use_skinning = (skeleton is not None)
         n_joints = len(self.mesh_gl.joint_names)
         self.buffer = np.broadcast_to(np.eye(4, dtype=np.float32), (n_joints, 4, 4)).copy()
+        self.world_center = np.zeros(3, dtype=np.float32)
         self.invalidate_skinning_cache()
 
         if self.skeleton is None and self.joint_map is not None:
@@ -37,6 +38,7 @@ class Mesh:
         )
         memo[id(self)] = res
         res.buffer = self.buffer.copy()
+        res.world_center = self.world_center.copy()
         return res
 
     def set_materials(self, materials):
@@ -146,5 +148,9 @@ class Mesh:
         if self._src_indices.size > 0:
             gx = np.asarray(global_xforms, dtype=np.float32)
             self.buffer[self._tgt_indices] = np.matmul(gx[self._src_indices], self._bind_inv_mapped)
+            if len(gx) > 0:
+                self.world_center = np.asarray(gx[0, :3, 3], dtype=np.float32).copy()
+        elif len(global_xforms) > 0:
+            self.world_center = np.asarray(global_xforms[0, :3, 3], dtype=np.float32).copy()
         if self._fb_child.size > 0:
             self.buffer[self._fb_child] = self.buffer[self._fb_anc]
