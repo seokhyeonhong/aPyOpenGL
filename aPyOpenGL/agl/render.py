@@ -884,7 +884,12 @@ class Render:
         Render.render_info.light_vectors      = [light.vector for light in lights]
         Render.render_info.light_colors       = [light.color * light.intensity for light in lights]
         Render.render_info.light_attenuations = [light.attenuation for light in lights]
-        Render.render_info.light_matrix       = lights[0].get_view_projection_matrix()
+        if len(lights) > 0:
+            if getattr(lights[0], "follow_camera", False):
+                lights[0].update_focus(cam.focus_position)
+            Render.render_info.light_matrix   = lights[0].get_view_projection_matrix(SHADOW_MAP_SIZE)
+        else:
+            Render.render_info.light_matrix   = glm.mat4(1.0)
         Render.render_info.width              = width
         Render.render_info.height             = height
 
