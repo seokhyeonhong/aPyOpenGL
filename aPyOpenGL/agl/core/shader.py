@@ -33,6 +33,12 @@ class Shader:
         
     def use(self):
         glUseProgram(self.program)
+
+    def clear(self):
+        if getattr(self, "program", None):
+            glDeleteProgram(int(self.program))
+            self.program = None
+        self._loc_cache.clear()
     
     def _loc(self, name):
         loc = self._loc_cache.get(name)

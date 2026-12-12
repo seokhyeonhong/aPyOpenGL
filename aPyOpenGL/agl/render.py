@@ -3,6 +3,7 @@ from typing import Callable
 from enum import Enum
 
 from OpenGL.GL import *
+import copy
 import glm
 import functools
 import numpy as np
@@ -68,6 +69,7 @@ class Render:
 
     # VAO cache
     vao_cache = {}
+    _axis_model = None
 
     @staticmethod
     def initialize_shaders():
@@ -194,11 +196,12 @@ class Render:
 
     @staticmethod
     def axis(render_mode="pbr"):
-        fbx_axis = FBX(AXIS_MODEL_PATH, scale=0.01).model()
+        if Render._axis_model is None:
+            Render._axis_model = FBX(AXIS_MODEL_PATH, scale=0.01).model()
         rov = []
-        for mesh in fbx_axis.meshes:
+        for mesh in Render._axis_model.meshes:
             ro = RenderOptions(mesh.mesh_gl.vao, Render.primitive_shader, get_draw_func(render_mode), None, None)
-            ro.materials(mesh.materials)
+            ro.materials([copy.deepcopy(m) for m in mesh.materials])
             rov.append(ro)
         return RenderOptionsVec(rov)
 
@@ -512,7 +515,43 @@ class Render:
     
     @staticmethod
     def clear():
-        Render.font_texture = None
+        glBindVertexArray(0)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glUseProgram(0)
+
+        for vao in Render.vao_cache.values():
+            if vao is not None:
+                vao.clear()
+        Render.vao_cache = {}
+
+        if Render._axis_model is not None:
+            for mesh in Render._axis_model.meshes:
+                if mesh.mesh_gl is not None and mesh.mesh_gl.vao is not None:
+                    mesh.mesh_gl.vao.clear()
+            Render._axis_model = None
+
+        if Render.font_texture is not None:
+            Render.font_texture.clear()
+            Render.font_texture = None
+
+        if Render.shadowmap_fbo:
+            glDeleteFramebuffers(1, [int(Render.shadowmap_fbo)])
+            Render.shadowmap_fbo = None
+        if Render.shadowmap_texture_id:
+            glDeleteTextures([int(Render.shadowmap_texture_id)])
+            Render.shadowmap_texture_id = None
+
+        for shader in Render.shaders:
+            if shader is not None:
+                shader.clear()
+        Render.shaders = []
+        Render.primitive_shader = None
+        Render.lbs_shader = None
+        Render.text_shader = None
+        Render.cubemap_shader = None
+        Render.shadow_shader = None
+        Render.equirect_shader = None
+
         Render.irradiance_map = None
         TextureLoader.clear()
 

@@ -284,6 +284,7 @@ class TextureLoader:
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glDeleteFramebuffers(1, [capture_fbo])
         glDeleteRenderbuffers(1, [capture_rbo])
+        cube.clear()
 
         return irradiance_map
 

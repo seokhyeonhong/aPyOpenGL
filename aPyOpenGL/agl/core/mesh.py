@@ -11,6 +11,23 @@ class VAO:
         self.ebo     = ebo
         self.indices = indices
 
+    def clear(self):
+        bufs = []
+        if self.vbos is not None:
+            if isinstance(self.vbos, (list, tuple, np.ndarray)):
+                bufs.extend(int(b) for b in self.vbos if b)
+            elif self.vbos:
+                bufs.append(int(self.vbos))
+        if self.ebo:
+            bufs.append(int(self.ebo))
+        if bufs:
+            glDeleteBuffers(len(bufs), bufs)
+        if self.id:
+            glDeleteVertexArrays(1, [int(self.id)])
+        self.id = None
+        self.vbos = None
+        self.ebo = None
+
 class VertexGL:
     def __init__(
         self,

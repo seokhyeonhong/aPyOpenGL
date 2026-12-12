@@ -79,3 +79,15 @@ class FontTexture:
     
     def character(self, c):
         return self.character_map.get(c, self.character_map["?"])
+
+    def clear(self):
+        tex_ids = [int(ch.texture_id) for ch in self.character_map.values() if ch.texture_id]
+        if tex_ids:
+            glDeleteTextures(tex_ids)
+        self.character_map.clear()
+        if self.vbo:
+            glDeleteBuffers(1, [int(self.vbo)])
+            self.vbo = None
+        if self.vao:
+            glDeleteVertexArrays(1, [int(self.vao)])
+            self.vao = None
