@@ -227,7 +227,7 @@ vec2 ParallaxOcclusionMapping(sampler2D dispMap, vec2 texCoords, vec3 viewDir)
     // number of the depth layers
     const float minLayers = 8.0f;
     const float maxLayers = 32.0f;
-    const float numLayers = mix(maxLayers, minLayers, max(viewDir.z, 0.0f));
+    float numLayers = mix(maxLayers, minLayers, clamp(abs(viewDir.z), 0.0f, 1.0f));
 
     // calculate the size of each layer
     float layerDepth = 1.0f / numLayers;
@@ -237,13 +237,13 @@ vec2 ParallaxOcclusionMapping(sampler2D dispMap, vec2 texCoords, vec3 viewDir)
 
     // the amount to shift the texture coordinates per layer from vector P
     vec2 P = viewDir.xy * uDispScale;
-    vec2 deltaTexCoords = P * numLayers;
+    vec2 deltaTexCoords = P / numLayers;
     
     // get initial values
     vec2 currTexCoords = texCoords;
     float currDepthMapValue = texture(dispMap, currTexCoords).r;
 
-    while (currLayerDepth < currDepthMapValue)
+    while (currLayerDepth < currDepthMapValue && currLayerDepth < 1.0f)
     {
         // shift texture coordinates along direction of P
         currTexCoords -= deltaTexCoords;
@@ -263,7 +263,8 @@ vec2 ParallaxOcclusionMapping(sampler2D dispMap, vec2 texCoords, vec3 viewDir)
     float beforeDepth = texture(dispMap, prevTexCoords).r - currLayerDepth + layerDepth;
 
     // linear interpolation of texture coordinates
-    float t = afterDepth / (afterDepth - beforeDepth);
+    float denom = afterDepth - beforeDepth;
+    float t = abs(denom) > 1e-6f ? clamp(afterDepth / denom, 0.0f, 1.0f) : 0.0f;
     vec2 finalTexCoords = mix(currTexCoords, prevTexCoords, t);
 
     return finalTexCoords;

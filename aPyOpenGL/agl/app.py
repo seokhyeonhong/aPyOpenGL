@@ -110,6 +110,9 @@ class App:
 
         # intialize shaders
         Render.initialize_shaders()
+        fb_width, fb_height = glfw.get_framebuffer_size(window)
+        if fb_width > 0 and fb_height > 0:
+            self.width, self.height = fb_width, fb_height
         glViewport(0, 0, self.width, self.height)
 
         return window
@@ -252,6 +255,8 @@ class App:
         pass
 
     def on_resize(self, window, width, height):
+        if width <= 0 or height <= 0:
+            return
         glViewport(0, 0, width, height)
         self.width, self.height = width, height
         self.ui.resize_font(width, height)
@@ -259,13 +264,16 @@ class App:
     """ Capture functions """
     def capture_screen(self):
         viewport = glGetIntegerv(GL_VIEWPORT)
-        x, y, *_ = viewport
-        
-        glReadBuffer(GL_FRONT)
-        data = glReadPixels(x, y, self.width, self.height, GL_RGB, GL_UNSIGNED_BYTE)
-        pixels = np.frombuffer(data, dtype=np.uint8).reshape(self.height, self.width, 3)
-        pixels = np.flip(pixels, axis=0)
-        return pixels
+        x, y, w, h = int(viewport[0]), int(viewport[1]), int(viewport[2]), int(viewport[3])
+        if w <= 0 or h <= 0:
+            w, h = self.width, self.height
+
+        glPixelStorei(GL_PACK_ALIGNMENT, 1)
+        glReadBuffer(GL_BACK)
+        data = glReadPixels(x, y, w, h, GL_RGB, GL_UNSIGNED_BYTE)
+        glPixelStorei(GL_PACK_ALIGNMENT, 4)
+        pixels = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 3)
+        return np.flip(pixels, axis=0).copy()
     
     def save_image(self, image):
         image_dir = os.path.join(self.capture_path, "images")

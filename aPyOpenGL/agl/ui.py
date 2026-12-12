@@ -27,12 +27,16 @@ class UI:
         # IO - prevent creating a default window
         self.io = imgui.get_io()
 
-        width, height = glfw.get_window_size(window)
+        width, height = glfw.get_framebuffer_size(window)
+        if width <= 0 or height <= 0:
+            width, height = glfw.get_window_size(window)
         self.resize_font(width, height)
         self.font = self.io.fonts.add_font_from_file_ttf(CONSOLAS_FONT_PATH, 16)
         self.impl.refresh_font_texture()
     
     def resize_font(self, width, height):
+        if width <= 0 or height <= 0:
+            return
         self.io.font_global_scale = min(width, height) / 750
         
     def process_inputs(self):

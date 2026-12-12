@@ -50,7 +50,7 @@ void main()
     fPosition      = vec3(M * vec4(vPosition, 1.0f));
     fTangent       = normalize(mat3(M) * vTangent);
     fBitangent     = normalize(mat3(M) * vBitangent);
-    fNormal        = normalize(mat3(M) * vNormal);
+    fNormal        = normalize(transpose(inverse(mat3(M))) * vNormal);
     fTexCoord      = vTexCoord;
     fPosLightSpace = uLightSpaceMatrix * vec4(fPosition, 1.0f);
     fMaterialID    = vMaterialID;

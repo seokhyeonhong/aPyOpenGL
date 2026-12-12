@@ -28,7 +28,11 @@ class AppManager:
         glfw.set_time(0)
         while not glfw.window_should_close(app.window):
             # update window size
-            width, height = glfw.get_window_size(app.window)
+            width, height = glfw.get_framebuffer_size(app.window)
+            if width <= 0 or height <= 0:
+                glfw.poll_events()
+                continue
+            app.width, app.height = width, height
 
             # process inputs for ui
             app.process_inputs()
