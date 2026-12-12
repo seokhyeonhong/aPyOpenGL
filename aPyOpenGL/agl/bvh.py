@@ -21,10 +21,14 @@ class BVH:
         Therefore, joint positions and scales within the BVH file are not considered.
     !!!
     """
-    def __init__(self, filename: str, target_fps=30, scale=0.01):
+    def __init__(self, filename: str, target_fps=None, scale=0.01):
         self.filename = filename
         self.target_fps = target_fps
         self.scale = scale
+        self.frame_time = None
+        self.source_fps = 30
+        self.fps = 30
+        self.skeleton = Skeleton(joints=[])
 
         self._cumsum_channels = 0
         self._valid_channel_idx = []
@@ -59,9 +63,9 @@ class BVH:
                     continue
                 if "{" in line: continue
 
-                rmatch = re.match(r"ROOT (\w+)", line)
+                rmatch = re.match(r"\s*ROOT\s+(.+)", line)
                 if rmatch:
-                    skeleton.add_joint(rmatch.group(1), parent_idx=None)
+                    skeleton.add_joint(rmatch.group(1).strip(), parent_idx=None)
                     active = skeleton.num_joints - 1
                     continue
 
@@ -99,7 +103,7 @@ class BVH:
 
                 jmatch = re.match(r"\s*JOINT\s+(.+)", line)
                 if jmatch:
-                    skeleton.add_joint(jmatch.group(1), parent_idx=active)
+                    skeleton.add_joint(jmatch.group(1).strip(), parent_idx=active)
                     active = skeleton.num_joints - 1
                     continue
 
@@ -113,8 +117,14 @@ class BVH:
 
                 fmatch = re.match(r"\s*Frame Time:\s+([+\-\d\.eE]+)", line)
                 if fmatch:
+                    self.frame_time = float(fmatch.group(1))
+                    if self.frame_time > 0:
+                        self.source_fps = int(round(1.0 / self.frame_time))
                     in_motion_data = True
                     continue
+
+        self.skeleton = skeleton
+        self.fps = self.source_fps if self.target_fps is None else int(self.target_fps)
 
         if motion_lines:
             data = np.fromstring(" ".join(motion_lines), sep=" ", dtype=np.float32)
@@ -131,13 +141,22 @@ class BVH:
                     axis=1,
                 )
             self.poses = [Pose(skeleton, local_quats[t], root_positions[t]) for t in range(len(motion_lines))]
+            if self.target_fps is not None and self.source_fps > 0 and abs(self.source_fps - self.fps) > 1e-3 and len(self.poses) > 1:
+                duration = len(self.poses) / float(self.source_fps)
+                n_out = max(1, int(round(duration * self.fps)))
+                idx = np.clip(
+                    np.round(np.arange(n_out) * (self.source_fps / float(self.fps))).astype(int),
+                    0,
+                    len(self.poses) - 1,
+                )
+                self.poses = [self.poses[i] for i in idx]
 
         # self.poses = self.poses[1::sampling_step]
     
     def motion(self):
         name = os.path.splitext(os.path.basename(self.filename))[0]
-        res = Motion(self.poses, fps=self.target_fps, name=name)
+        res = Motion(self.poses, fps=self.fps, name=name)
         return res
     
     def model(self):
-        return Model(meshes=None, skeleton=self.poses[0].skeleton)
+        return Model(meshes=None, skeleton=self.skeleton)

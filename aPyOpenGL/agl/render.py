@@ -7,6 +7,7 @@ import copy
 import ctypes
 import glm
 import functools
+import os
 import numpy as np
 
 from . import core
@@ -545,9 +546,13 @@ class Render:
     
     @staticmethod
     def obj(filename, render_mode="pbr", scale=0.01):
-        obj = Obj(filename, scale=scale)
+        key = f"obj-{os.path.abspath(filename)}-{float(scale)}"
+        obj = Render.vao_cache.get(key)
+        if obj is None:
+            obj = Obj(filename, scale=scale)
+            Render.vao_cache[key] = obj
         ro = RenderOptions(obj, Render.primitive_shader, get_draw_func(render_mode), Render.shadow_shader, Render.draw_shadow)
-        ro.materials(obj.materials)
+        ro.materials([copy.deepcopy(m) for m in obj.materials])
         return ro
 
     @staticmethod

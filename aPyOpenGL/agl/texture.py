@@ -11,22 +11,20 @@ from . import core
 from .const import SHADOW_MAP_SIZE, BACKGROUND_MAP_SIZE, TEXTURE_DIR_PATH
 
 def get_texture_data(filename, channels="RGBA", hdr=False):
-    texture_path = os.path.join(TEXTURE_DIR_PATH, filename)
+    texture_path = filename if os.path.exists(filename) else os.path.join(TEXTURE_DIR_PATH, filename)
 
-    texture_image = imageio.imread(texture_path, format="HDR-FI" if hdr else None)
-    texture_image = np.array(texture_image)
-    texture_image = np.flipud(texture_image)
-    
     if hdr:
-        # texture_image[:] *= 1 / 2.2
-        # save hdr
-        # imageio.imwrite(texture_path, texture_image, format="HDR-FI")
+        texture_image = imageio.imread(texture_path, format="HDR-FI")
+        texture_image = np.array(texture_image)
+        texture_image = np.flipud(texture_image)
         texture_data = texture_image.tobytes()
-    else:
-        texture_data = Image.fromarray(texture_image)
-        texture_data = texture_data.convert(channels).tobytes()
+        height, width = texture_image.shape[:2]
+        return texture_data, height, width
 
-    height, width = texture_image.shape[:2]
+    with Image.open(texture_path) as im:
+        img = im.convert(channels).transpose(Image.FLIP_TOP_BOTTOM)
+        texture_data = img.tobytes()
+        width, height = img.width, img.height
     return texture_data, height, width
 
 def _delete_texture(tid):

@@ -300,7 +300,6 @@ class App:
 
         if key == glfw.KEY_ESCAPE:
             glfw.set_window_should_close(window, True)
-            Render.clear()
         elif key == glfw.KEY_F1:
             Render.set_polygon_mode(GL_FILL)
         elif key == glfw.KEY_F2:
@@ -390,11 +389,22 @@ class App:
         pixels = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 3)
         return np.flip(pixels, axis=0).copy()
     
+    @staticmethod
+    def _unique_timestamp_path(directory, ext):
+        os.makedirs(directory, exist_ok=True)
+        now = datetime.datetime.now()
+        stem = now.strftime("%H-%M-%S-") + f"{now.microsecond // 1000:03d}"
+        candidate = os.path.join(directory, stem + ext)
+        idx = 1
+        while os.path.exists(candidate):
+            candidate = os.path.join(directory, f"{stem}_{idx}{ext}")
+            idx += 1
+        return candidate
+
     def save_image(self, image, image_path=None):
         if image_path is None:
             image_dir = os.path.join(self.capture_path, "images")
-            os.makedirs(image_dir, exist_ok=True)
-            image_path = os.path.join(image_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".png")
+            image_path = App._unique_timestamp_path(image_dir, ".png")
         else:
             parent = os.path.dirname(os.path.abspath(image_path))
             if parent:
@@ -498,8 +508,7 @@ class App:
 
         if video_path is None:
             video_dir = os.path.join(self.capture_path, "videos")
-            os.makedirs(video_dir, exist_ok=True)
-            video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
+            video_path = App._unique_timestamp_path(video_dir, ".mp4")
 
         self._video_recorder = _VideoRecorder(video_path, self.fps, self.width, self.height)
         self._record_first_frame = True
@@ -521,8 +530,7 @@ class App:
             return None
 
         video_dir = os.path.join(self.capture_path, "videos")
-        os.makedirs(video_dir, exist_ok=True)
-        video_path = os.path.join(video_dir, datetime.datetime.now().strftime("%H-%M-%S") + ".mp4")
+        video_path = App._unique_timestamp_path(video_dir, ".mp4")
 
         rec = _VideoRecorder(video_path, self.fps, self.width, self.height)
         for capture in self.captures:

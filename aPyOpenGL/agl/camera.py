@@ -1,3 +1,6 @@
+import json
+import os
+
 import glm
 
 from .const import CAM_DOLLY_SENSITIVITY, CAM_TRACK_SENSITIVITY, CAM_TUMBLE_SENSITIVITY, CAM_ZOOM_SENSITIVITY
@@ -37,13 +40,21 @@ class Camera:
         return self.__focus_position
         
     def update(self):
-        z = glm.normalize(self.__focus_position - self.__position)
-        x = glm.normalize(glm.cross(self.__up, z))
-        self.__up = glm.cross(z, x)
+        diff = self.__focus_position - self.__position
+        z = glm.vec3(0.0, 0.0, -1.0) if glm.length(diff) < 1e-6 else glm.normalize(diff)
+
+        up_ref = glm.normalize(self.__up) if glm.length(self.__up) > 1e-6 else glm.vec3(0.0, 1.0, 0.0)
+        if abs(glm.dot(up_ref, z)) > 0.999:
+            up_ref = glm.vec3(0.0, 0.0, -1.0) if abs(z.y) > 0.999 else glm.vec3(0.0, 1.0, 0.0)
+
+        x = glm.normalize(glm.cross(up_ref, z))
+        self.__up = glm.normalize(glm.cross(z, x))
         self.__orientation = glm.mat3(x, self.__up, z)
 
     def get_view_matrix(self):
-        return glm.lookAt(self.__position, self.__focus_position, self.__up)
+        diff = self.__focus_position - self.__position
+        target = (self.__position + glm.vec3(0.0, 0.0, -1.0)) if glm.length(diff) < 1e-6 else self.__focus_position
+        return glm.lookAt(self.__position, target, self.__up)
 
     def get_projection_matrix(self, width, height):
         aspect = width / (height + 1e-8)
@@ -113,3 +124,56 @@ class Camera:
     
     def set_ortho_zoom(self, ortho_zoom):
         self.__ortho_zoom = ortho_zoom
+
+    def get_state(self):
+        """Return a JSON-serializable snapshot of all camera parameters."""
+        return {
+            "position": [float(self.__position.x), float(self.__position.y), float(self.__position.z)],
+            "focus_position": [float(self.__focus_position.x), float(self.__focus_position.y), float(self.__focus_position.z)],
+            "up": [float(self.__up.x), float(self.__up.y), float(self.__up.z)],
+            "fov_y": float(self.__fov_y),
+            "is_perspective": bool(self.__is_perspective),
+            "ortho_zoom": float(self.__ortho_zoom),
+            "z_near": float(self.__z_near),
+            "z_far": float(self.__z_far),
+            "zoom_factor": float(self.__zoom_factor),
+        }
+
+    def set_state(self, state):
+        """Restore camera parameters from a dict produced by get_state()."""
+        if "position" in state:
+            self.__position = glm.vec3(state["position"])
+        if "focus_position" in state:
+            self.__focus_position = glm.vec3(state["focus_position"])
+        if "up" in state:
+            self.__up = glm.vec3(state["up"])
+        if "fov_y" in state:
+            self.__fov_y = float(state["fov_y"])
+        if "is_perspective" in state:
+            self.__is_perspective = bool(state["is_perspective"])
+        if "ortho_zoom" in state:
+            self.__ortho_zoom = float(state["ortho_zoom"])
+        if "z_near" in state:
+            self.__z_near = float(state["z_near"])
+        if "z_far" in state:
+            self.__z_far = float(state["z_far"])
+        if "zoom_factor" in state:
+            self.__zoom_factor = float(state["zoom_factor"])
+        self.update()
+        return self
+
+    def save(self, filepath):
+        """Save the current camera state to a JSON file."""
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(self.get_state(), f, indent=2)
+        return filepath
+
+    def load(self, filepath):
+        """Load and apply camera state from a JSON file."""
+        with open(filepath, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        self.set_state(state)
+        return state

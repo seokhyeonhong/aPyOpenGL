@@ -14,6 +14,9 @@ _SPECIAL_KEYS = {
 class UI:
     def __init__(self):
         self.window = None
+        self.impl = None
+        self.io = None
+        self.font = None
         self.menu_to_items = {} # {menu_name: list[(item_name, func, key=None)]}
         self.key_to_func = {} # {key: list[func]}
 
@@ -35,7 +38,7 @@ class UI:
         self.impl.refresh_font_texture()
     
     def resize_font(self, width, height):
-        if width <= 0 or height <= 0:
+        if self.io is None or width <= 0 or height <= 0:
             return
         self.io.font_global_scale = min(width, height) / 750
         
@@ -87,7 +90,10 @@ class UI:
         imgui.end_frame()
     
     def terminate(self):
-        self.impl.shutdown()
+        if self.impl is not None:
+            self.impl.shutdown()
+            self.impl = None
+            self.io = None
     
     def add_menu(self, menu_name):
         self.menu_to_items[menu_name] = []
