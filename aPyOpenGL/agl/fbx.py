@@ -31,49 +31,91 @@ def _build_skeleton(joints) -> Skeleton:
         skeleton.add_joint(joint.name, pre_quat=joint.pre_quat, local_pos=joint.local_T, parent_idx=joint.parent_idx)
     return skeleton
 
+_CACHE_MISS = object()
+
+
 class Parser:
-    def __init__(self, path, scale, save):
+    def __init__(self, path, scale, save, use_cache=True):
         self.path = path
         self.scale = scale
         self.save = save
-        self.parser = fbxparser.FBXParser(path)
-        self._init_character_data(scale)
-        self._init_mesh_data(scale)
-    
+        self.use_cache = use_cache
+        self._parser = None
+        self._char_data = None
+        self._mesh_data = None
+
+    @property
+    def parser(self):
+        if self._parser is None:
+            self._parser = fbxparser.FBXParser(self.path)
+        return self._parser
+
     def pkl_path(self, pkl_type):
         dir_path = os.path.dirname(self.path)
         filename = os.path.splitext(os.path.basename(self.path))[0]
         return os.path.join(dir_path, "aPyOpenGL-pkl", f"{filename}_{pkl_type}.pkl")
 
-    def _save_pkl(self, path, data):
-        if self.save and len(data) > 0:
+    def _load_pkl(self, path):
+        if not self.use_cache:
+            return _CACHE_MISS
+        if os.path.exists(path) and os.path.getmtime(path) > os.path.getmtime(self.path):
+            try:
+                with open(path, "rb") as f:
+                    return pickle.load(f)
+            except (EOFError, pickle.UnpicklingError, AttributeError, ValueError, OSError):
+                return _CACHE_MISS
+        return _CACHE_MISS
+
+    def _save_pkl(self, path, data, allow_empty=False):
+        if self.save and (allow_empty or len(data) > 0):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
                 pickle.dump(data, f, pickle.HIGHEST_PROTOCOL)
-    
-    def _init_character_data(self, scale):
-        self.char_data = fbxparser.CharacterData()
+
+    @property
+    def char_data(self):
+        if self._char_data is not None:
+            return self._char_data
+
+        skel_pkl_path = self.pkl_path(f"skeleton-{self.scale}")
+        cached = self._load_pkl(skel_pkl_path)
+        if cached is not _CACHE_MISS:
+            self._char_data = cached
+            return self._char_data
+
+        char_data = fbxparser.CharacterData()
         root = self.parser.scene.GetRootNode()
-        self.char_data.name = root.GetName()
+        char_data.name = root.GetName()
         for i in range(root.GetChildCount()):
-            fbxparser.parse_nodes_by_type(root.GetChild(i), self.char_data.joint_data, -1, fbx.FbxNodeAttribute.eSkeleton, scale)
+            fbxparser.parse_nodes_by_type(
+                root.GetChild(i),
+                char_data.joint_data,
+                -1,
+                fbx.FbxNodeAttribute.eSkeleton,
+                self.scale,
+            )
 
-    def _init_mesh_data(self, scale):
+        self._save_pkl(skel_pkl_path, char_data, allow_empty=True)
+        self._char_data = char_data
+        return self._char_data
+
+    @property
+    def mesh_data(self):
+        if self._mesh_data is not None:
+            return self._mesh_data
+
         # return pickled mesh data if exists and is newer than fbx file
-        mesh_pkl_path = self.pkl_path(f"mesh-{scale}")
-
-        # TODO: sanity check other than file modification time
-        if os.path.exists(mesh_pkl_path) and os.path.getmtime(mesh_pkl_path) > os.path.getmtime(self.path):
-            with open(mesh_pkl_path, "rb") as f:
-                self.mesh_data = pickle.load(f)
-            return
+        mesh_pkl_path = self.pkl_path(f"mesh-{self.scale}")
+        cached = self._load_pkl(mesh_pkl_path)
+        if cached is not _CACHE_MISS:
+            self._mesh_data = cached
+            return self._mesh_data
 
         mesh_nodes = []
-
         root = self.parser.scene.GetRootNode()
         self._load_mesh_recursive(root, mesh_nodes)
-        
-        self.mesh_data = []
+
+        mesh_data_list = []
         for node in mesh_nodes:
             fbx_mesh_ = node.GetMesh()
 
@@ -89,12 +131,12 @@ class Parser:
                         mat.texture_ids.append(tex_idx)
                         texture_set = True
                         break
-                
+
                 if not texture_set:
                     print(f"Texture is NOT used {tex.filename}")
                 tex.is_used = texture_set
 
-            mesh_data = fbxparser.get_mesh_data(fbx_mesh_, scale)
+            mesh_data = fbxparser.get_mesh_data(fbx_mesh_, self.scale)
             mesh_data.textures = textures
             mesh_data.materials = materials
             mesh_data.polygon_material_connection = material_connection
@@ -104,32 +146,35 @@ class Parser:
                 fbx_mesh_,
                 mesh_data.control_point_idx_to_vertex_idx,
                 len(mesh_data.positions),
-                scale
+                self.scale,
             )
-            
-            self.mesh_data.append(mesh_data)
-        
+
+            mesh_data_list.append(mesh_data)
+
         # save mesh data only when mesh_data exists
-        self._save_pkl(mesh_pkl_path, self.mesh_data)
-    
+        self._save_pkl(mesh_pkl_path, mesh_data_list)
+        self._mesh_data = mesh_data_list
+        return self._mesh_data
+
     def _load_mesh_recursive(self, node, mesh_nodes):
         for i in range(node.GetNodeAttributeCount()):
             attrib = node.GetNodeAttributeByIndex(i)
             if attrib.GetAttributeType() == fbx.FbxNodeAttribute.eMesh:
                 mesh_nodes.append(node)
-        
+
         for i in range(node.GetChildCount()):
             self._load_mesh_recursive(node.GetChild(i), mesh_nodes)
-    
-    def motions(self, joints: list[fbxparser.JointData]):
+
+    def motions(self, joints: list[fbxparser.JointData] = None):
         # return pickled motion if exists and is newer than fbx file
         motion_pkl_path = self.pkl_path(f"motion-{self.scale}")
+        cached = self._load_pkl(motion_pkl_path)
+        if cached is not _CACHE_MISS:
+            return cached
 
-        # TODO: sanity check other than file modification time
-        if os.path.exists(motion_pkl_path) and os.path.getmtime(motion_pkl_path) > os.path.getmtime(self.path):
-            with open(motion_pkl_path, "rb") as f:
-                return pickle.load(f)
-        
+        if joints is None:
+            joints = self.char_data.joint_data
+
         skeleton = _build_skeleton(joints)
         names = [joint.name for joint in joints]
 
@@ -154,9 +199,9 @@ class Parser:
         return motion_set
 
 class FBX:
-    def __init__(self, filename, scale=0.01, save=True):
+    def __init__(self, filename, scale=0.01, save=True, use_cache=True):
         self.filename = os.path.splitext(os.path.basename(filename))[0]
-        self.parser = Parser(filename, scale, save)
+        self.parser = Parser(filename, scale, save, use_cache=use_cache)
         self.scale = scale
 
     def meshes_and_materials(self) -> list[tuple[core.MeshGL, Material]]:
@@ -243,7 +288,7 @@ class FBX:
         return Model(meshes=meshes, skeleton=skeleton)
     
     def motions(self) -> list[Motion]:
-        return self.parser.motions(self.parser.char_data.joint_data)
+        return self.parser.motions()
     
     def fps(self):
         return self.parser.parser.get_scene_fps()
