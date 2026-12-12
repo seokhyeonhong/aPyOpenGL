@@ -2,6 +2,7 @@ from enum import Enum
 from OpenGL.GL import *
 
 import glfw
+import imgui
 import os
 import datetime
 import queue
@@ -148,6 +149,15 @@ class App:
         self.frame = 0
         self.prev_frame = -1
         self.playing = True
+        self.total_frames = None
+        self.playback_speed = 1.0
+        self.loop_enabled = False
+        self.loop_start = 0
+        self.loop_end = 0
+        self.show_timeline = False
+        self._play_accum = 0.0
+        self._last_glfw_time = None
+        self._record_end_frame = None
 
         # capture
         self.captures = []
@@ -198,6 +208,7 @@ class App:
         # callbacks
         glfw.set_framebuffer_size_callback(window, self.on_resize)
         glfw.set_key_callback(window, self.key_callback)
+        glfw.set_char_callback(window, self.char_callback)
         glfw.set_cursor_pos_callback(window, self.mouse_callback)
         glfw.set_mouse_button_callback(window, self.mouse_button_callback)
         glfw.set_scroll_callback(window, self.scroll_callback)
@@ -240,20 +251,44 @@ class App:
         self.ui.add_menu_item("App", "Axis", self.axis.switch_visible, key=glfw.KEY_A)
         self.ui.add_menu_item("App", "Grid", self.grid.switch_visible, key=glfw.KEY_G)
         self.ui.add_menu_item("App", "FPS", self.render_fps_text.switch_visible, key=glfw.KEY_F)
+        self.ui.add_menu_item("App", "Timeline", self.toggle_timeline, key=glfw.KEY_T)
+        self.ui.add_panel(self._draw_timeline_panel)
 
     def update(self):
         # time setting
         if self.record_mode == App.RecordMode.eNONE:
             if self.playing:
-                self.frame = int(glfw.get_time() * self.fps)
+                now = glfw.get_time()
+                if self.playback_speed == 1.0 and not self.loop_enabled and self.total_frames is None:
+                    self.frame = int(now * self.fps)
+                    self._last_glfw_time = now
+                    self._play_accum = 0.0
+                else:
+                    if self._last_glfw_time is None:
+                        self._last_glfw_time = now
+                    dt = max(0.0, now - self._last_glfw_time)
+                    self._last_glfw_time = now
+                    self._play_accum += dt * float(self.fps) * float(self.playback_speed)
+                    steps = int(self._play_accum)
+                    if steps > 0:
+                        self._play_accum -= steps
+                        self.frame += steps
+                    if self.loop_enabled and self.loop_end >= self.loop_start:
+                        span = self.loop_end - self.loop_start + 1
+                        if self.frame < self.loop_start or self.frame > self.loop_end:
+                            self.frame = self.loop_start + ((self.frame - self.loop_start) % span)
+                    elif self.total_frames is not None and self.total_frames > 0:
+                        self.frame = self.frame % self.total_frames
             else:
-                glfw.set_time(self.frame / self.fps)
+                glfw.set_time(self.frame / max(float(self.fps), 1e-6))
+                self._last_glfw_time = glfw.get_time()
+                self._play_accum = 0.0
         else:
             if self._record_first_frame:
                 self._record_first_frame = False
             else:
                 self.frame = self.prev_frame + 1
-            glfw.set_time(self.frame / self.fps)
+            glfw.set_time(self.frame / max(float(self.fps), 1e-6))
 
     def late_update(self):
         # capture video
@@ -261,6 +296,8 @@ class App:
             if self._video_recorder is None:
                 self.start_video()
             self._video_recorder.write(self.capture_screen())
+            if self._record_end_frame is not None and self.frame >= self._record_end_frame:
+                self.save_video()
 
         # update previous frame
         self.prev_frame = self.frame
@@ -294,8 +331,14 @@ class App:
             self._offscreen_fbo = None
 
     """ Callback functions for glfw and camera control """
+    def char_callback(self, window, char):
+        self.ui.forward_char(window, char)
+
     def key_callback(self, window, key, scancode, action, mods):
+        self.ui.forward_key(window, key, scancode, action, mods)
         if action != glfw.PRESS:
+            return
+        if self.ui.wants_keyboard() and key != glfw.KEY_ESCAPE:
             return
 
         if key == glfw.KEY_ESCAPE:
@@ -349,6 +392,8 @@ class App:
             self.camera.tumble(offset_x, offset_y)
 
     def mouse_button_callback(self, window, button, action, mods):
+        if action == glfw.PRESS and self.ui.wants_mouse():
+            return
         if button == glfw.MOUSE_BUTTON_LEFT and action == glfw.PRESS:
             self.io.mouse_left_down = True
         if button == glfw.MOUSE_BUTTON_LEFT and action == glfw.RELEASE:
@@ -359,6 +404,9 @@ class App:
             self.io.mouse_middle_down = False
 
     def scroll_callback(self, window, x_offset, y_offset):
+        if self.ui.wants_mouse():
+            self.ui.forward_scroll(window, x_offset, y_offset)
+            return
         left_alt_pressed = (glfw.get_key(window, glfw.KEY_LEFT_ALT) == glfw.PRESS)
         if left_alt_pressed:
             self.camera.dolly(y_offset)
@@ -516,12 +564,13 @@ class App:
         return video_path
 
     def save_video(self):
+        self._record_end_frame = None
         if self._video_recorder is not None:
             path, count = self._video_recorder.close()
             self._video_recorder = None
             self.record_mode = App.RecordMode.eNONE
             self.last_video_path = path
-            glfw.set_time(self.frame / self.fps)
+            glfw.set_time(self.frame / max(float(self.fps), 1e-6))
             print(f"Saved video ({count} frames): {path}")
             return path
 
@@ -557,9 +606,152 @@ class App:
         self.ui.terminate()
 
     """ Auxiliary functions """
+    def set_total_frames(self, total_frames):
+        """Inform the Timeline UI of total frame count and initialize loop Out bound."""
+        if total_frames is None:
+            self.total_frames = None
+            return
+        self.total_frames = max(1, int(total_frames))
+        if self.loop_end <= self.loop_start:
+            self.loop_start = 0
+            self.loop_end = self.total_frames - 1
+
+    def set_frame(self, frame_idx):
+        """Jump to a specific frame index and sync playback clocks."""
+        idx = max(0, int(frame_idx))
+        if self.total_frames is not None and self.total_frames > 0:
+            idx = min(idx, self.total_frames - 1)
+        self.frame = idx
+        self._play_accum = 0.0
+        glfw.set_time(self.frame / max(float(self.fps), 1e-6))
+        self._last_glfw_time = glfw.get_time()
+
+    def set_playback_speed(self, speed):
+        """Set timeline playback speed multiplier clamped to [0.05, 8.0]."""
+        self.playback_speed = min(max(float(speed), 0.05), 8.0)
+        self._play_accum = 0.0
+        self._last_glfw_time = glfw.get_time()
+
+    def set_loop_range(self, start, end, enabled=True):
+        """Configure [start, end] loop boundaries and optionally enable looping."""
+        s = max(0, int(start))
+        e = max(s, int(end))
+        self.loop_start = s
+        self.loop_end = e
+        self.loop_enabled = bool(enabled)
+
+    def toggle_timeline(self):
+        """Toggle visibility of the floating ImGui Timeline window."""
+        self.show_timeline = not self.show_timeline
+
+    def record_range(self, start_frame, end_frame, video_path=None):
+        """Deterministically record [start_frame, end_frame] (inclusive) to MP4 and auto-stop."""
+        if self.record_mode != App.RecordMode.eNONE:
+            return self._video_recorder.path if self._video_recorder is not None else None
+        s = max(0, int(start_frame))
+        e = max(s, int(end_frame))
+        self.set_frame(s)
+        self._record_end_frame = e
+        return self.start_video(video_path=video_path)
+
+    def _draw_timeline_panel(self):
+        if not self.show_timeline or not self.render_ui:
+            return
+
+        imgui.set_next_window_size(560, 175, imgui.FIRST_USE_EVER)
+        imgui.set_next_window_position(24, max(40, int(self.height) - 210), imgui.FIRST_USE_EVER)
+        expanded, opened = imgui.begin("Timeline", closable=True)
+        try:
+            if not opened:
+                self.show_timeline = False
+                return
+            if not expanded:
+                return
+
+            has_total = self.total_frames is not None and self.total_frames > 0
+            slider_max = (self.total_frames - 1) if has_total else max(300, int(self.frame) + 100)
+            cur_frame = max(0, min(int(self.frame), slider_max))
+            cur_sec = float(cur_frame) / max(float(self.fps), 1e-6)
+
+            # Row 1: Play/Pause, step buttons, and frame/time readout
+            if imgui.button("Pause" if self.playing else "Play", width=62):
+                self.toggle_play()
+            for delta, label in ((-10, "-10"), (-1, "-1"), (1, "+1"), (10, "+10")):
+                imgui.same_line()
+                if imgui.button(label, width=36) and self.record_mode == App.RecordMode.eNONE:
+                    self.move_frame(delta)
+            imgui.same_line()
+            max_label = str(slider_max) if has_total else "?"
+            imgui.text(f"Frame: {cur_frame} / {max_label}  ({cur_sec:.2f}s @ {self.fps:.0f}fps)")
+
+            # Row 2: Full-width frame scrubber slider
+            imgui.push_item_width(-1)
+            changed, new_frame = imgui.slider_int("##frame_slider", cur_frame, 0, slider_max)
+            imgui.pop_item_width()
+            if changed and self.record_mode == App.RecordMode.eNONE:
+                self.set_frame(new_frame)
+
+            # Row 3: Playback speed presets & fine slider
+            for spd in (0.25, 0.5, 1.0, 2.0):
+                if imgui.button(f"{spd:g}x", width=46):
+                    self.set_playback_speed(spd)
+                imgui.same_line()
+            imgui.push_item_width(180)
+            changed_spd, new_spd = imgui.slider_float("Speed", float(self.playback_speed), 0.1, 4.0, format="%.2fx")
+            imgui.pop_item_width()
+            if changed_spd:
+                self.set_playback_speed(new_spd)
+
+            # Row 4: Loop In/Out controls and range recording
+            changed_loop, new_loop = imgui.checkbox("Loop", bool(self.loop_enabled))
+            if changed_loop:
+                self.loop_enabled = bool(new_loop)
+                if self.loop_enabled and self.loop_end <= self.loop_start:
+                    self.loop_end = slider_max
+
+            imgui.same_line()
+            if imgui.button("Set In"):
+                self.loop_start = cur_frame
+                if self.loop_end < self.loop_start:
+                    self.loop_end = self.loop_start
+
+            imgui.same_line()
+            imgui.push_item_width(82)
+            changed_in, new_in = imgui.input_int("In", int(self.loop_start), step=1, step_fast=10)
+            imgui.pop_item_width()
+            if changed_in:
+                self.loop_start = max(0, min(int(new_in), slider_max)) if has_total else max(0, int(new_in))
+                if self.loop_end < self.loop_start:
+                    self.loop_end = self.loop_start
+
+            imgui.same_line()
+            if imgui.button("Set Out"):
+                self.loop_end = max(self.loop_start, cur_frame)
+
+            imgui.same_line()
+            imgui.push_item_width(82)
+            changed_out, new_out = imgui.input_int("Out", int(self.loop_end), step=1, step_fast=10)
+            imgui.pop_item_width()
+            if changed_out:
+                out_clamped = max(self.loop_start, int(new_out))
+                self.loop_end = min(out_clamped, slider_max) if has_total else out_clamped
+
+            imgui.same_line()
+            is_recording = self.record_mode != App.RecordMode.eNONE
+            if imgui.button("Stop Rec" if is_recording else "Record Range"):
+                if is_recording:
+                    self.save_video()
+                else:
+                    rec_end = self.loop_end if self.loop_end >= self.loop_start and self.loop_end > 0 else slider_max
+                    self.record_range(self.loop_start, rec_end)
+        finally:
+            imgui.end()
+
     def toggle_play(self):
         self.playing = not self.playing
+        self._play_accum = 0.0
+        glfw.set_time(self.frame / max(float(self.fps), 1e-6))
+        self._last_glfw_time = glfw.get_time()
     
     def move_frame(self, offset):
-        self.frame = int(max(0, self.frame + offset))
-        glfw.set_time(self.frame / self.fps)
+        self.set_frame(self.frame + offset)

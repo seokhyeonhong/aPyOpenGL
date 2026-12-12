@@ -19,6 +19,7 @@ class UI:
         self.font = None
         self.menu_to_items = {} # {menu_name: list[(item_name, func, key=None)]}
         self.key_to_func = {} # {key: list[func]}
+        self._panels = []
 
     def initialize(self, window):
         self.window = window
@@ -81,6 +82,9 @@ class UI:
                     imgui.end_menu()
             imgui.end_main_menu_bar()
 
+        for draw_fn in self._panels:
+            draw_fn()
+
 
     def render(self, show_ui=True):
         imgui.pop_font()
@@ -102,6 +106,28 @@ class UI:
         self.menu_to_items.setdefault(menu_name, []).append([item_name, func, key])
         if key is not None:
             self.key_to_func.setdefault(key, []).append(func)
+
+    def add_panel(self, draw_fn):
+        if draw_fn not in self._panels:
+            self._panels.append(draw_fn)
+
+    def wants_mouse(self):
+        return bool(self.io is not None and self.io.want_capture_mouse)
+
+    def wants_keyboard(self):
+        return bool(self.io is not None and self.io.want_capture_keyboard)
+
+    def forward_key(self, window, key, scancode, action, mods):
+        if self.impl is not None:
+            self.impl.keyboard_callback(window, key, scancode, action, mods)
+
+    def forward_char(self, window, char):
+        if self.impl is not None:
+            self.impl.char_callback(window, char)
+
+    def forward_scroll(self, window, x_offset, y_offset):
+        if self.impl is not None:
+            self.impl.scroll_callback(window, x_offset, y_offset)
     
     def key_callback(self, window, key, scancode, action, mods):
         if action != glfw.PRESS:
