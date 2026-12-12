@@ -295,9 +295,9 @@ class App:
             glfw.set_window_should_close(window, True)
             Render.clear()
         elif key == glfw.KEY_F1:
-            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+            Render.set_polygon_mode(GL_FILL)
         elif key == glfw.KEY_F2:
-            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+            Render.set_polygon_mode(GL_LINE)
 
         # camera control
         elif key == glfw.KEY_V:

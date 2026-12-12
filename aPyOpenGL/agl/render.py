@@ -4,6 +4,7 @@ from enum import Enum
 
 from OpenGL.GL import *
 import copy
+import ctypes
 import glm
 import functools
 import numpy as np
@@ -60,6 +61,19 @@ class _DrawItem:
         "disp_scale",
         "background_intensity",
         "cubemap_tex_id",
+        "wireframe",
+        "wireframe_line_width",
+        "wireframe_overlay",
+        "wireframe_overlay_color",
+        "wireframe_overlay_alpha",
+        "wireframe_overlay_line_width",
+        "is_debug",
+        "debug_verts",
+        "debug_primitive",
+        "debug_line_width",
+        "debug_point_size",
+        "debug_round_points",
+        "debug_color_tint",
         "option_ref",
     )
 
@@ -78,19 +92,9 @@ class _DrawItem:
         self.use_skinning = option._use_skinning
         self.instance_num = option._instance_num
         self.cubemap_tex_id = option._cubemap.texture_id if option._draw_func == Render.draw_cubemap else 0
+        self.is_debug = option._is_debug
 
-        if self.use_skinning:
-            bx = option._buffer_xforms
-            self.buffer_xforms = bx.copy() if isinstance(bx, np.ndarray) else list(bx)
-            self.model_mat = None
-            self.instance_mats = None
-            self.draw_instance_count = 1
-            self.sort_pos = (
-                np.asarray(option._sort_center, dtype=np.float32).copy()
-                if option._sort_center is not None
-                else np.zeros(3, dtype=np.float32)
-            )
-        elif self.instance_num == 1:
+        if self.is_debug:
             T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
             R = glm.mat4(option._orientation)
             S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
@@ -98,43 +102,101 @@ class _DrawItem:
             self.instance_mats = None
             self.buffer_xforms = None
             self.draw_instance_count = 1
-            p = option._position
-            self.sort_pos = np.array((p.x, p.y, p.z), dtype=np.float32)
-        else:
-            mats = Render._build_instance_matrices(option)
-            self.instance_mats = mats
-            self.model_mat = None
-            self.buffer_xforms = None
-            self.draw_instance_count = len(mats)
-            self.sort_pos = mats[:, 3, :3].mean(axis=0) if len(mats) > 0 else np.zeros(3, dtype=np.float32)
+            verts = option._debug_verts
+            self.debug_verts = verts.copy() if verts is not None else np.empty((0, 7), dtype=np.float32)
+            self.debug_primitive = option._debug_primitive
+            self.debug_line_width = option._debug_line_width
+            self.debug_point_size = option._debug_point_size
+            self.debug_round_points = option._debug_round_points
+            mat0 = option._materials[0] if len(option._materials) > 0 else Material(albedo=glm.vec3(1.0))
+            self.debug_color_tint = glm.vec4(mat0.albedo, mat0.alpha)
+            self.materials_snap = []
+            self.is_transparent = bool(option._debug_has_alpha or mat0.alpha < 0.999)
+            if len(self.debug_verts) > 0:
+                local_mean = self.debug_verts[:, :3].mean(axis=0)
+                wp = self.model_mat * glm.vec4(float(local_mean[0]), float(local_mean[1]), float(local_mean[2]), 1.0)
+                self.sort_pos = np.array((wp.x, wp.y, wp.z), dtype=np.float32)
+            else:
+                p = option._position
+                self.sort_pos = np.array((p.x, p.y, p.z), dtype=np.float32)
 
-        materials_snap = []
-        is_transparent = False
-        if self.cubemap_tex_id == 0:
-            num_materials = min(len(option._materials), MAX_MATERIAL_NUM)
-            for i in range(num_materials):
-                m = option._materials[i]
-                if m.alpha < 0.999:
-                    is_transparent = True
-                materials_snap.append((
-                    glm.vec4(m.albedo, m.alpha),
-                    m.metallic,
-                    m.roughness,
-                    m.ao,
-                    glm.vec3(m.diffuse),
-                    glm.vec3(m.specular),
-                    m.shininess,
-                    (
-                        m.albedo_map.texture_id,
-                        m.normal_map.texture_id,
-                        m.disp_map.texture_id,
-                        m.metallic_map.texture_id,
-                        m.roughness_map.texture_id,
-                        m.ao_map.texture_id,
-                    ),
-                ))
-        self.materials_snap = materials_snap
-        self.is_transparent = is_transparent
+            self.wireframe = False
+            self.wireframe_line_width = 1.0
+            self.wireframe_overlay = False
+            self.wireframe_overlay_color = glm.vec3(0.05)
+            self.wireframe_overlay_alpha = 1.0
+            self.wireframe_overlay_line_width = 1.0
+        else:
+            self.debug_verts = None
+            self.debug_primitive = 0
+            self.debug_line_width = 1.0
+            self.debug_point_size = 5.0
+            self.debug_round_points = True
+            self.debug_color_tint = glm.vec4(1.0)
+
+            if self.use_skinning:
+                bx = option._buffer_xforms
+                self.buffer_xforms = bx.copy() if isinstance(bx, np.ndarray) else list(bx)
+                self.model_mat = None
+                self.instance_mats = None
+                self.draw_instance_count = 1
+                self.sort_pos = (
+                    np.asarray(option._sort_center, dtype=np.float32).copy()
+                    if option._sort_center is not None
+                    else np.zeros(3, dtype=np.float32)
+                )
+            elif self.instance_num == 1:
+                T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
+                R = glm.mat4(option._orientation)
+                S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
+                self.model_mat = T * R * S
+                self.instance_mats = None
+                self.buffer_xforms = None
+                self.draw_instance_count = 1
+                p = option._position
+                self.sort_pos = np.array((p.x, p.y, p.z), dtype=np.float32)
+            else:
+                mats = Render._build_instance_matrices(option)
+                self.instance_mats = mats
+                self.model_mat = None
+                self.buffer_xforms = None
+                self.draw_instance_count = len(mats)
+                self.sort_pos = mats[:, 3, :3].mean(axis=0) if len(mats) > 0 else np.zeros(3, dtype=np.float32)
+
+            materials_snap = []
+            is_transparent = False
+            if self.cubemap_tex_id == 0:
+                num_materials = min(len(option._materials), MAX_MATERIAL_NUM)
+                for i in range(num_materials):
+                    m = option._materials[i]
+                    if m.alpha < 0.999:
+                        is_transparent = True
+                    materials_snap.append((
+                        glm.vec4(m.albedo, m.alpha),
+                        m.metallic,
+                        m.roughness,
+                        m.ao,
+                        glm.vec3(m.diffuse),
+                        glm.vec3(m.specular),
+                        m.shininess,
+                        (
+                            m.albedo_map.texture_id,
+                            m.normal_map.texture_id,
+                            m.disp_map.texture_id,
+                            m.metallic_map.texture_id,
+                            m.roughness_map.texture_id,
+                            m.ao_map.texture_id,
+                        ),
+                    ))
+            self.materials_snap = materials_snap
+            self.is_transparent = is_transparent
+
+            self.wireframe = option._wireframe
+            self.wireframe_line_width = option._wireframe_line_width
+            self.wireframe_overlay = option._wireframe_overlay
+            self.wireframe_overlay_color = glm.vec3(option._wireframe_overlay_color)
+            self.wireframe_overlay_alpha = option._wireframe_overlay_alpha
+            self.wireframe_overlay_line_width = option._wireframe_overlay_line_width
 
         self.is_floor = option._is_floor
         self.grid_color = glm.vec3(option._grid_color) if option._is_floor else option._grid_color
@@ -172,6 +234,7 @@ class Render:
     cubemap_shader: core.Shader   = None
     shadow_shader: core.Shader    = None
     equirect_shader: core.Shader  = None
+    debug_shader: core.Shader     = None
     shaders: list[core.Shader]    = []
 
     # shadow map
@@ -188,7 +251,116 @@ class Render:
     _scene_ubo_data = np.zeros(88, dtype=np.float32)
     _instance_ssbo = None
     _instance_ssbo_capacity = 0
+    _debug_vao = None
+    _debug_vbo = None
+    _debug_vbo_capacity = 0
+    _global_polygon_mode = GL_FILL
+    _line_width_range = None
     _queue = []
+
+    @staticmethod
+    def set_polygon_mode(mode):
+        """Set and track global polygon rasterization mode without GL state queries."""
+        Render._global_polygon_mode = mode
+        glPolygonMode(GL_FRONT_AND_BACK, mode)
+
+    @staticmethod
+    def _clamped_line_width(width):
+        if Render._line_width_range is None:
+            rng = glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE)
+            Render._line_width_range = (float(rng[0]), float(rng[1]))
+        lo, hi = Render._line_width_range
+        return max(lo, min(hi, float(width)))
+
+    @staticmethod
+    def _upload_debug_vertices(verts: np.ndarray) -> int:
+        n = len(verts)
+        if n == 0:
+            return 0
+        stride = 28  # 7 * float32: pos(3) + rgba(4)
+        if Render._debug_vao is None:
+            Render._debug_vao = int(glGenVertexArrays(1))
+            Render._debug_vbo = int(glGenBuffers(1))
+            Render._debug_vbo_capacity = 0
+            glBindVertexArray(Render._debug_vao)
+            glBindBuffer(GL_ARRAY_BUFFER, Render._debug_vbo)
+            glEnableVertexAttribArray(0)
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+            glEnableVertexAttribArray(1)
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
+        else:
+            glBindVertexArray(Render._debug_vao)
+            glBindBuffer(GL_ARRAY_BUFFER, Render._debug_vbo)
+
+        if n > Render._debug_vbo_capacity:
+            new_cap = max(n, Render._debug_vbo_capacity * 2, 1024)
+            glBufferData(GL_ARRAY_BUFFER, new_cap * stride, None, GL_DYNAMIC_DRAW)
+            Render._debug_vbo_capacity = new_cap
+
+        arr = np.ascontiguousarray(verts, dtype=np.float32)
+        glBufferSubData(GL_ARRAY_BUFFER, 0, arr.nbytes, arr)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        return n
+
+    @staticmethod
+    def _pack_debug_vertices(points, colors=None, ends=None):
+        seg_count = None
+        if ends is not None:
+            starts = np.asarray(points, dtype=np.float32)
+            ends_arr = np.asarray(ends, dtype=np.float32)
+            if starts.size == 0 or ends_arr.size == 0:
+                return np.empty((0, 7), dtype=np.float32), False
+            starts = starts.reshape(-1, 3)
+            ends_arr = ends_arr.reshape(-1, 3)
+            seg_count = min(len(starts), len(ends_arr))
+            if seg_count == 0:
+                return np.empty((0, 7), dtype=np.float32), False
+            pos = np.empty((seg_count * 2, 3), dtype=np.float32)
+            pos[0::2] = starts[:seg_count]
+            pos[1::2] = ends_arr[:seg_count]
+        else:
+            arr = np.asarray(points, dtype=np.float32)
+            if arr.size == 0:
+                return np.empty((0, 7), dtype=np.float32), False
+            pos = arr.reshape(-1, 3)
+
+        n_verts = len(pos)
+        if colors is None:
+            col = np.ones((n_verts, 4), dtype=np.float32)
+        else:
+            c = np.asarray(colors, dtype=np.float32)
+            if c.size == 0:
+                col = np.ones((n_verts, 4), dtype=np.float32)
+            elif c.ndim == 1:
+                if len(c) == 3:
+                    rgba = np.array((c[0], c[1], c[2], 1.0), dtype=np.float32)
+                elif len(c) >= 4:
+                    rgba = np.asarray(c[:4], dtype=np.float32)
+                else:
+                    rgba = np.ones(4, dtype=np.float32)
+                col = np.broadcast_to(rgba, (n_verts, 4))
+            else:
+                c = c.reshape(-1, c.shape[-1])
+                if c.shape[1] == 3:
+                    c = np.column_stack((c, np.ones(len(c), dtype=np.float32)))
+                elif c.shape[1] > 4:
+                    c = c[:, :4]
+                elif c.shape[1] < 3:
+                    c = np.ones((len(c), 4), dtype=np.float32)
+                if seg_count is not None and len(c) == seg_count and n_verts == 2 * seg_count:
+                    c = np.repeat(c, 2, axis=0)
+                if len(c) >= n_verts:
+                    col = c[:n_verts]
+                else:
+                    col = np.empty((n_verts, 4), dtype=np.float32)
+                    col[:len(c)] = c
+                    col[len(c):] = c[-1]
+
+        verts = np.empty((n_verts, 7), dtype=np.float32)
+        verts[:, :3] = pos
+        verts[:, 3:] = col
+        has_alpha = bool(np.any(verts[:, 6] < 0.999))
+        return verts, has_alpha
 
     @staticmethod
     def _ensure_scene_ubo():
@@ -293,6 +465,7 @@ class Render:
         Render.cubemap_shader   = core.Shader("cubemap.vs", "cubemap.fs")
         Render.shadow_shader    = core.Shader("shadow.vs", "shadow.fs")
         Render.equirect_shader  = core.Shader("equirect.vs", "equirect.fs")
+        Render.debug_shader     = core.Shader("debug.vs", "debug.fs")
 
         # shadow map & UBO
         Render.shadowmap_fbo, Render.shadowmap_texture_id = TextureLoader.generate_shadow_buffer()
@@ -307,7 +480,8 @@ class Render:
             Render.shadow_shader,
             Render.text_shader,
             Render.cubemap_shader,
-            Render.equirect_shader
+            Render.equirect_shader,
+            Render.debug_shader,
         ]
     
     @staticmethod
@@ -439,6 +613,102 @@ class Render:
         return ro
 
     @staticmethod
+    def _create_debug_option(points, colors, primitive, ends=None, line_width=1.0, point_size=5.0, round_points=True):
+        ro = RenderOptions(None, Render.debug_shader, Render.draw_debug, None, None)
+        ro.albedo(glm.vec3(1.0))
+        ro._is_debug = True
+        ro._debug_primitive = primitive
+        ro._debug_line_width = float(line_width)
+        ro._debug_point_size = float(point_size)
+        ro._debug_round_points = bool(round_points)
+        ro.update_debug(points, colors=colors, ends=ends)
+        return ro
+
+    @staticmethod
+    def lines(points, colors=None, line_width=1.0, ends=None):
+        """Create a batched GL_LINES debug primitive (from interleaved pairs or starts+ends)."""
+        return Render._create_debug_option(
+            points, colors, GL_LINES, ends=ends, line_width=line_width
+        )
+
+    @staticmethod
+    def line_strip(points, colors=None, line_width=1.0, closed=False):
+        """Create a batched trajectory GL_LINE_STRIP (or closed GL_LINE_LOOP) primitive."""
+        primitive = GL_LINE_LOOP if closed else GL_LINE_STRIP
+        return Render._create_debug_option(
+            points, colors, primitive, line_width=line_width
+        )
+
+    @staticmethod
+    def points(points, colors=None, point_size=5.0, round_points=True):
+        """Create a batched GL_POINTS point-cloud primitive with optional circular antialiasing."""
+        return Render._create_debug_option(
+            points, colors, GL_POINTS, point_size=point_size, round_points=round_points
+        )
+
+    @staticmethod
+    def _draw_debug_raw(
+        verts: np.ndarray,
+        primitive: int,
+        model_mat,
+        color_tint,
+        line_width: float,
+        point_size: float,
+        round_points: bool,
+        shader: core.Shader,
+    ):
+        n = Render._upload_debug_vertices(verts)
+        if n <= 0:
+            return
+        shader.set_mat4("uModel", model_mat)
+        shader.set_vec4("uColorTint", color_tint)
+        shader.set_float("uPointSize", point_size)
+        shader.set_bool("uRoundPoints", primitive == GL_POINTS and round_points)
+        try:
+            if primitive == GL_POINTS:
+                glEnable(GL_PROGRAM_POINT_SIZE)
+                try:
+                    glDrawArrays(GL_POINTS, 0, n)
+                finally:
+                    glDisable(GL_PROGRAM_POINT_SIZE)
+            else:
+                clamped = Render._clamped_line_width(line_width)
+                if abs(clamped - 1.0) > 1e-4:
+                    glLineWidth(clamped)
+                try:
+                    glDrawArrays(primitive, 0, n)
+                finally:
+                    if abs(clamped - 1.0) > 1e-4:
+                        glLineWidth(1.0)
+        finally:
+            glBindVertexArray(0)
+
+    @staticmethod
+    def draw_debug(option: RenderOptions, shader: core.Shader):
+        if option is None or shader is None:
+            return
+        if Render.render_mode != RenderMode.eDRAW:
+            return
+        verts = option._debug_verts
+        if verts is None or len(verts) == 0:
+            return
+        shader.use()
+        T = glm.translate(glm.mat4(1.0), glm.vec3(option._position))
+        R = glm.mat4(option._orientation)
+        S = glm.scale(glm.mat4(1.0), glm.vec3(option._scale))
+        mat0 = option._materials[0] if len(option._materials) > 0 else Material(albedo=glm.vec3(1.0))
+        Render._draw_debug_raw(
+            verts,
+            option._debug_primitive,
+            T * R * S,
+            glm.vec4(mat0.albedo, mat0.alpha),
+            option._debug_line_width,
+            option._debug_point_size,
+            option._debug_round_points,
+            shader,
+        )
+
+    @staticmethod
     def _upload_transform(option: RenderOptions, shader: core.Shader):
         shader.set_bool("uIsSkinned", option._use_skinning)
         if option._use_skinning:
@@ -513,6 +783,12 @@ class Render:
         uv_repeat,
         disp_scale: float,
         bind_global_textures: bool = True,
+        wireframe: bool = False,
+        wireframe_line_width: float = 1.0,
+        wireframe_overlay: bool = False,
+        wireframe_overlay_color=None,
+        wireframe_overlay_alpha: float = 1.0,
+        wireframe_overlay_line_width: float = 1.0,
     ):
         if shader.is_texture_updated is False:
             shader.set_int("uIrradianceMap", 0)
@@ -580,7 +856,53 @@ class Render:
         shader.set_vec2("uvScale", uv_repeat)
         shader.set_float("uDispScale", disp_scale)
 
-        Render._draw_vao_raw(vao, instance_num, draw_count)
+        if wireframe:
+            clamped = Render._clamped_line_width(wireframe_line_width)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+            if abs(clamped - 1.0) > 1e-4:
+                glLineWidth(clamped)
+            try:
+                Render._draw_vao_raw(vao, instance_num, draw_count)
+            finally:
+                if abs(clamped - 1.0) > 1e-4:
+                    glLineWidth(1.0)
+                glPolygonMode(GL_FRONT_AND_BACK, Render._global_polygon_mode)
+        elif wireframe_overlay and Render._global_polygon_mode != GL_LINE:
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(1.0, 1.0)
+            try:
+                Render._draw_vao_raw(vao, instance_num, draw_count)
+            finally:
+                glDisable(GL_POLYGON_OFFSET_FILL)
+
+            ov_color = glm.vec3(0.05) if wireframe_overlay_color is None else wireframe_overlay_color
+            ov_rgba = glm.vec4(ov_color, float(wireframe_overlay_alpha))
+            no_tex = glm.ivec3(-1)
+            shader.set_bool("uColorMode", True)
+            shader.set_bool("uIsFloor", False)
+            for i in range(max(1, len(materials_snap))):
+                shader.set_vec4(f"uMaterial[{i}].albedo", ov_rgba)
+                shader.set_ivec3(f"uMaterial[{i}].textureID", no_tex)
+                shader.set_ivec3(f"uMaterial[{i}].pbrTextureID", no_tex)
+
+            clamped = Render._clamped_line_width(wireframe_overlay_line_width)
+            was_opaque = all(m[0].w >= 0.999 for m in materials_snap)
+            toggle_depth_mask = wireframe_overlay_alpha < 0.999 and was_opaque
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+            if abs(clamped - 1.0) > 1e-4:
+                glLineWidth(clamped)
+            if toggle_depth_mask:
+                glDepthMask(GL_FALSE)
+            try:
+                Render._draw_vao_raw(vao, instance_num, draw_count)
+            finally:
+                if toggle_depth_mask:
+                    glDepthMask(GL_TRUE)
+                if abs(clamped - 1.0) > 1e-4:
+                    glLineWidth(1.0)
+                glPolygonMode(GL_FRONT_AND_BACK, Render._global_polygon_mode)
+        else:
+            Render._draw_vao_raw(vao, instance_num, draw_count)
 
     @staticmethod
     def _draw_item_shadow(item: _DrawItem, active_shader):
@@ -598,6 +920,22 @@ class Render:
 
     @staticmethod
     def _draw_item_color(item: _DrawItem, active_shader):
+        if item.is_debug:
+            if item.shader is not active_shader:
+                item.shader.use()
+                active_shader = item.shader
+            Render._draw_debug_raw(
+                item.debug_verts,
+                item.debug_primitive,
+                item.model_mat,
+                item.debug_color_tint,
+                item.debug_line_width,
+                item.debug_point_size,
+                item.debug_round_points,
+                item.shader,
+            )
+            return active_shader
+
         if item.cubemap_tex_id != 0:
             if item.shader is not active_shader:
                 item.shader.use()
@@ -642,6 +980,12 @@ class Render:
             item.uv_repeat,
             item.disp_scale,
             bind_global_textures=False,
+            wireframe=item.wireframe,
+            wireframe_line_width=item.wireframe_line_width,
+            wireframe_overlay=item.wireframe_overlay,
+            wireframe_overlay_color=item.wireframe_overlay_color,
+            wireframe_overlay_alpha=item.wireframe_overlay_alpha,
+            wireframe_overlay_line_width=item.wireframe_overlay_line_width,
         )
         return active_shader
 
@@ -748,6 +1092,12 @@ class Render:
             option._color_mode,
             option._uv_repeat,
             option._disp_scale,
+            wireframe=option._wireframe,
+            wireframe_line_width=option._wireframe_line_width,
+            wireframe_overlay=option._wireframe_overlay,
+            wireframe_overlay_color=option._wireframe_overlay_color,
+            wireframe_overlay_alpha=option._wireframe_overlay_alpha,
+            wireframe_overlay_line_width=option._wireframe_overlay_line_width,
         )
 
     @staticmethod
@@ -961,8 +1311,16 @@ class Render:
             bufs.append(int(Render._instance_ssbo))
             Render._instance_ssbo = None
             Render._instance_ssbo_capacity = 0
+        if Render._debug_vbo:
+            bufs.append(int(Render._debug_vbo))
+            Render._debug_vbo = None
+            Render._debug_vbo_capacity = 0
         if bufs:
             glDeleteBuffers(len(bufs), bufs)
+
+        if Render._debug_vao:
+            glDeleteVertexArrays(1, [int(Render._debug_vao)])
+            Render._debug_vao = None
 
         for shader in Render.shaders:
             if shader is not None:
@@ -974,6 +1332,9 @@ class Render:
         Render.cubemap_shader = None
         Render.shadow_shader = None
         Render.equirect_shader = None
+        Render.debug_shader = None
+        Render._line_width_range = None
+        Render._global_polygon_mode = GL_FILL
 
         Render.irradiance_map = None
         TextureLoader.clear()
@@ -1027,6 +1388,23 @@ class RenderOptions:
         # instancing & sorting
         self._instance_num  = 1
         self._sort_center   = None
+
+        # wireframe
+        self._wireframe                    = False
+        self._wireframe_line_width         = 1.0
+        self._wireframe_overlay            = False
+        self._wireframe_overlay_color      = glm.vec3(0.05)
+        self._wireframe_overlay_alpha      = 1.0
+        self._wireframe_overlay_line_width = 1.0
+
+        # batch debug primitives
+        self._is_debug           = False
+        self._debug_verts        = None
+        self._debug_has_alpha    = False
+        self._debug_primitive    = GL_LINES
+        self._debug_line_width   = 1.0
+        self._debug_point_size   = 5.0
+        self._debug_round_points = True
 
     def draw(self):
         if not self._visible:
@@ -1193,6 +1571,30 @@ class RenderOptions:
 
     def cast_shadow(self, enabled=True):
         return self.shadow() if enabled else self.no_shadow()
+
+    def wireframe(self, enabled=True, line_width=1.0):
+        """Render all meshes in this group as wireframe."""
+        for option in self.options:
+            option.wireframe(enabled, line_width=line_width)
+        return self
+
+    def switch_wireframe(self):
+        """Toggle wireframe mode for all meshes in this group."""
+        for option in self.options:
+            option.switch_wireframe()
+        return self
+
+    def wireframe_overlay(self, enabled=True, color=None, alpha=1.0, line_width=1.0):
+        """Render all meshes in this group with solid + wireframe edge overlay."""
+        for option in self.options:
+            option.wireframe_overlay(enabled, color=color, alpha=alpha, line_width=line_width)
+        return self
+
+    def switch_wireframe_overlay(self):
+        """Toggle solid + wireframe overlay for all meshes in this group."""
+        for option in self.options:
+            option.switch_wireframe_overlay()
+        return self
     
     def visible(self, visible):
         self._visible = visible
@@ -1200,6 +1602,55 @@ class RenderOptions:
     
     def instance_num(self, num):
         self._instance_num = max(int(num), 1)
+        return self
+
+    def wireframe(self, enabled=True, line_width=1.0):
+        """Render this object in wireframe mode without affecting other objects."""
+        self._wireframe = bool(enabled)
+        self._wireframe_line_width = float(line_width)
+        return self
+
+    def switch_wireframe(self):
+        """Toggle per-object wireframe mode."""
+        self._wireframe = not self._wireframe
+        return self
+
+    def wireframe_overlay(self, enabled=True, color=None, alpha=1.0, line_width=1.0):
+        """Render solid mesh plus wireframe edge overlay without z-fighting."""
+        self._wireframe_overlay = bool(enabled)
+        if color is not None:
+            self._wireframe_overlay_color = glm.vec3(color)
+        self._wireframe_overlay_alpha = float(alpha)
+        self._wireframe_overlay_line_width = float(line_width)
+        return self
+
+    def switch_wireframe_overlay(self):
+        """Toggle solid + wireframe overlay mode."""
+        self._wireframe_overlay = not self._wireframe_overlay
+        return self
+
+    def line_width(self, width):
+        """Set line width for debug lines or wireframe rendering."""
+        w = float(width)
+        self._debug_line_width = w
+        self._wireframe_line_width = w
+        return self
+
+    def point_size(self, size):
+        """Set point diameter in pixels for Render.points."""
+        self._debug_point_size = float(size)
+        return self
+
+    def round_points(self, enabled=True):
+        """Toggle antialiased circular masking for Render.points."""
+        self._debug_round_points = bool(enabled)
+        return self
+
+    def update_debug(self, points, colors=None, ends=None):
+        """Re-pack vertex positions and RGBA colors on a reusable debug RenderOptions."""
+        verts, has_alpha = Render._pack_debug_vertices(points, colors=colors, ends=ends)
+        self._debug_verts = verts
+        self._debug_has_alpha = has_alpha
         return self
 
 """ Multiple rendering options for a primitive """
@@ -1282,6 +1733,30 @@ class RenderOptionsVec:
 
     def cast_shadow(self, enabled=True):
         return self.shadow() if enabled else self.no_shadow()
+
+    def wireframe(self, enabled=True, line_width=1.0):
+        """Render all meshes in this group as wireframe."""
+        for option in self.options:
+            option.wireframe(enabled, line_width=line_width)
+        return self
+
+    def switch_wireframe(self):
+        """Toggle wireframe mode for all meshes in this group."""
+        for option in self.options:
+            option.switch_wireframe()
+        return self
+
+    def wireframe_overlay(self, enabled=True, color=None, alpha=1.0, line_width=1.0):
+        """Render all meshes in this group with solid + wireframe edge overlay."""
+        for option in self.options:
+            option.wireframe_overlay(enabled, color=color, alpha=alpha, line_width=line_width)
+        return self
+
+    def switch_wireframe_overlay(self):
+        """Toggle solid + wireframe overlay for all meshes in this group."""
+        for option in self.options:
+            option.switch_wireframe_overlay()
+        return self
 
     def update_skeleton(self, model: Model):
         """ Only used for Render.skeleton """
