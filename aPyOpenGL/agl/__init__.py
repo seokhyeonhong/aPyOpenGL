@@ -5,7 +5,7 @@ from .camera      import Camera
 from .const       import *
 from .fbx         import FBX
 from .heightmap   import Heightmap
-from .light       import Light
+from .light       import Light, DirectionalLight, PointLight
 from .material    import Material
 from .model       import Model
 from .motion      import Joint, Skeleton, Pose, Motion
